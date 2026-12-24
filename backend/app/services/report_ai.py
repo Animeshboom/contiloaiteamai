@@ -72,11 +72,20 @@ def _collect(value, nums: set[str], times: set[str]) -> None:
         for m in _NUM.finditer(value):  # numbers embedded in names/titles/remarks are fair to repeat
             nums.add(_norm(m.group(1)))
     elif isinstance(value, dict):
-        for v in value.values():
+        for v in _without_ids(value).values():
             _collect(v, nums, times)
     elif isinstance(value, list):
         for v in value:
             _collect(v, nums, times)
+
+
+def _without_ids(value):
+    """Record ids are for links on screen. They are not figures, so the AI neither sees nor may quote them."""
+    if isinstance(value, dict):
+        return {k: _without_ids(v) for k, v in value.items() if not k.endswith("_id")}
+    if isinstance(value, list):
+        return [_without_ids(v) for v in value]
+    return value
 
 
 def _norm(n: str) -> str:
@@ -142,7 +151,7 @@ def generate(metrics: dict, use_ai: bool = True, cfg: "ai_provider.AIConfig | No
         return NarrativeResult(template_narrative(metrics), "template",
                                "No AI provider configured (Settings → AI provider, or ANTHROPIC_API_KEY)")
 
-    snapshot = json.dumps(metrics, sort_keys=True, ensure_ascii=False)
+    snapshot = json.dumps(_without_ids(metrics), sort_keys=True, ensure_ascii=False)
     res = ai_provider.structured(cfg, system=SYSTEM_PROMPT, schema=Narrative, max_tokens=4000, timeout=90.0,
                                  text=f"<metrics_snapshot>\n{snapshot}\n</metrics_snapshot>")
     if res.status == "refused":

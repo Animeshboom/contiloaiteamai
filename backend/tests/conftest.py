@@ -28,6 +28,7 @@ os.environ["JWT_SECRET_KEY"] = "test-secret-key-0123456789abcdef-0123456789"
 os.environ["WORK_DAYS"] = "[0,1,2,3,4,5,6]"
 os.environ["EMAIL_ENABLED"] = "true"  # the suite covers email; it is off by default for real use
 os.environ["AUTH_PROVIDER"] = "local"
+os.environ["IMAGE_STORAGE"] = "local"
 # Never pick up a real Supabase project from the developer's .env; tests set fake values when they need them.
 for _name in ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_JWT_SECRET"):
     os.environ[_name] = ""

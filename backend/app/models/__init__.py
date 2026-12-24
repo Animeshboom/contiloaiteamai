@@ -1,5 +1,6 @@
 from app.models.comms import AuditLog, ChatMessage, ChatRead, DailyReport, EmailLog, Notification
 from app.models.enums import *  # noqa: F401,F403
+from app.models.media import ProjectBanner, UserAvatar
 from app.models.org import (
     Announcement, AuthorizedRecipient, Holiday, KnownDevice, Role, Team, TrustedDevice, User, announcement_teams,
     holiday_teams,
@@ -15,7 +16,7 @@ from app.models.work import (
 )
 
 __all__ = [
-    "AIProviderSetting", "AuditLog", "ChatMessage", "ChatRead", "DailyReport", "EmailLog", "Notification", "Announcement", "announcement_teams", "holiday_teams", "AuthorizedRecipient", "Holiday", "KnownDevice", "Role", "Team", "TrustedDevice", "User",
+    "ProjectBanner", "UserAvatar", "AIProviderSetting", "AuditLog", "ChatMessage", "ChatRead", "DailyReport", "EmailLog", "Notification", "Announcement", "announcement_teams", "holiday_teams", "AuthorizedRecipient", "Holiday", "KnownDevice", "Role", "Team", "TrustedDevice", "User",
     "Episode", "Project", "ProjectCharacter", "ProjectLocation", "Scene", "ScenePrompt", "scene_characters", "Assignment", "AssignmentAssignee", "AssignmentScene", "Attendance",
     "FeedbackPhrase", "LeaveRequest", "Review", "WeeklyTarget", "Submission", "SubmissionAttachment", "SubmissionDeliverable",
 ]

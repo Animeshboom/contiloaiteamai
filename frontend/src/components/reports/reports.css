@@ -1,0 +1,46 @@
+/* "Studio Daily": the report pages' own surfaces. Scoped to .st-reports (the page) and .st-shell-reports
+   (the frame around it while a report page is open), so the rest of the app keeps its theme. */
+.st-reports, .st-shell-reports {
+  --background: #fbf6ef; --card: #fffdfa; --popover: #fffdfa; --muted: #f4ece2; --accent: #f1e5d9;
+  --secondary: #f4ece2; --border: #eadfd2; --input: #e0d1c0; --foreground: #24151a; --card-foreground: #24151a;
+  --muted-foreground: #6f5d5b; --primary: #b51e35; --ring: rgb(181 30 53 / 0.6); --radius: 0.75rem;
+  --rp-maroon: #4a0f1d; --rp-blue: #2a6fb8; --rp-green: #3a9d4f; --rp-red: #b3203a; --rp-amber: #b97d0f;
+  --rp-shadow: 0 1px 2px rgb(74 18 32 / 0.07), 0 6px 18px -12px rgb(74 18 32 / 0.28);
+  background: var(--background); color: var(--foreground);
+}
+.dark .st-reports, .dark .st-shell-reports {
+  --background: #180f11; --card: #241a1b; --popover: #241a1b; --muted: #2f2224; --accent: #3a2a2c;
+  --secondary: #2f2224; --border: #3b2b2d; --input: #4a3638; --foreground: #f5ece4; --card-foreground: #f5ece4;
+  --muted-foreground: #b7a5a2; --primary: #d4374d; --ring: rgb(212 55 77 / 0.6);
+  --rp-maroon: #4a1220; --rp-blue: #3987e5; --rp-green: #1baf9a; --rp-red: #e0566f; --rp-amber: #e0a22a;
+  --rp-shadow: none;
+}
+
+/* The maroon sidebar. */
+.st-shell-reports aside {
+  --foreground: #fff; --muted-foreground: #eccfd3; --accent: rgb(255 255 255 / 0.09); --card: rgb(0 0 0 / 0.22);
+  --border: rgb(255 255 255 / 0.12); --primary: #ff8593; color: #fff; border-color: transparent;
+  background: linear-gradient(180deg, #4d0d1c 0%, #3a0914 55%, #240409 100%);
+}
+.st-shell-reports aside nav a { border-radius: 0.5rem; font-weight: 500; color: #f6e3e5; }
+.st-shell-reports aside nav a[aria-current="page"] { background: linear-gradient(90deg, #c4213b, #a4172f); color: #fff; box-shadow: 0 8px 16px -10px #000; }
+.st-shell-reports aside nav a[aria-current="page"]::before { display: none; }
+
+.st-reports .rp-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--rp-shadow); }
+.st-reports .rp-lift { transition: translate 0.18s ease, border-color 0.18s ease; }
+.st-reports .rp-lift:hover { translate: 0 -2px; border-color: var(--primary); }
+.st-reports .rp-in { animation: rp-rise 0.3s ease-out; }
+.st-reports .rp-head { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; font-weight: 700; }
+.st-reports .rp-head > svg { width: 1.05rem; height: 1.05rem; color: var(--primary); }
+/* Compact pickers for the panel and card toolbars. */
+.st-reports .rp-mini { height: 2rem; min-height: 0; width: 100%; font-size: 0.75rem; }
+@keyframes rp-rise { from { opacity: 0; translate: 0 8px; } }
+
+/* Print / "Save as PDF": only the report document. */
+@media print {
+  body * { visibility: hidden !important; }
+  .st-print, .st-print * { visibility: visible !important; }
+  .st-print { display: block !important; position: absolute; left: 0; top: 0; width: 100%; max-height: none !important;
+    overflow: visible !important; color: #000 !important; background: #fff !important; border: 0 !important; box-shadow: none !important; }
+  .st-print * { color: #000 !important; }
+}

@@ -12,7 +12,9 @@ vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({ user: { role: "team_lead", full_name: "Priya" }, config: { email_enabled: false } }),
   useStudioDay: () => ["2026-11-18", () => {}, "2026-11-18"],
 }))
-vi.mock("@/components/report-metrics", () => ({ ReportMetricsView: () => <div>figures</div> }))
+vi.mock("@/components/report-metrics", () => ({ ReportMetricsView: () => null }))
+vi.mock("@/components/reports/overview", () => ({ ReportOverview: () => <div>figures</div> }))
+vi.mock("@/components/reports/banner", () => ({ ReportBanner: () => null }))
 
 const base = {
   id: 9, report_date: "2026-11-18", status: "draft", subject: "Daily report", recipients: [], ai_status: "template",

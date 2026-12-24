@@ -180,6 +180,8 @@ describe("three roles: admin, team lead, artist", () => {
       expect(screen.queryByRole("button", { name: /Approve & send/ })).not.toBeInTheDocument()
       expect(screen.queryByText("Recipients")).not.toBeInTheDocument()
       await userEvent.click(screen.getByRole("button", { name: "Send to admin" }))
+      expect(sent(fetchMock, "/api/v1/reports/9/submit")).toBe(false) // nothing goes before confirming
+      await userEvent.click(screen.getByRole("button", { name: "Send" }))
       await waitFor(() => expect(sent(fetchMock, "/api/v1/reports/9/submit")).toBe(true))
       expect(bodyOf(fetchMock, "/api/v1/reports/9/submit")).toEqual({ issues: "Render farm down" })
     })

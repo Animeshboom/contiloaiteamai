@@ -6,6 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from typing import Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
@@ -152,6 +153,9 @@ class Settings(BaseSettings):
     # Uploads
     upload_dir: str = "uploads"
     max_upload_mb: int = 25
+    # Project banners and profile photos: "local" (UPLOAD_DIR) or "supabase" (a private Storage bucket).
+    image_storage: Literal["local", "supabase"] = "local"
+    supabase_storage_bucket: str = "studiotrack-images"
     allowed_upload_extensions: list[str] = [
         ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov", ".webm",
         ".pdf", ".txt", ".zip", ".json", ".wav", ".mp3",

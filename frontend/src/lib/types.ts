@@ -67,6 +67,7 @@ export interface Project {
   start_date: string | null; expected_completion_date: string | null
   team_id: number | null; team_name: string | null; created_at: string
   episode_count: number; scene_count: number; can_manage: boolean
+  banner_version?: string | null
 }
 
 export interface ProjectDetail extends Project { episodes: Episode[] }
@@ -213,11 +214,14 @@ export type AiStatus = "generated" | "template" | "rejected_unverified_numbers" 
 export interface SlotRow { assignment_id: number; title: string; project: string; artist: string; deadline: string; status: AssignmentStatus; reported_progress_pct: number }
 
 export interface ArtistMetrics {
+  /** absent in reports saved before this was recorded */
+  user_id?: number
   name: string; job_title: string | null; attendance: AttendanceStatus | "not_checked_in" | "day_off"
   check_in: string | null; check_out: string | null; worked_minutes: number | null
   active_assignments: number; scenes_assigned_today: number; scenes_submitted: number; scenes_approved: number
   scenes_rejected: number; pending_reviews: number; delayed_assignments: number; late_submissions: number
   reported_progress_pct: number | null
+  work_note?: string | null
 }
 
 export interface ReportMetrics {
@@ -231,7 +235,7 @@ export interface ReportMetrics {
     incomplete_assignments: number; delayed_assignments: number; late_submissions: number
   }
   attendance_by_status: Record<string, string[]>
-  projects: { code: string; title: string; assignments_active: number; assignments_distributed: number; scenes_submitted: number; scenes_approved: number; scenes_rejected: number }[]
+  projects: { project_id?: number; code: string; title: string; assignments_active: number; assignments_distributed: number; scenes_submitted: number; scenes_approved: number; scenes_rejected: number }[]
   artists: ArtistMetrics[]
   incomplete_assignments: SlotRow[]
   delayed_assignments: SlotRow[]
@@ -247,6 +251,22 @@ export interface ReportListItem {
   issues?: string | null
   submitted_at?: string | null; submitted_by_name?: string | null
   admin_comment?: string | null; admin_commented_at?: string | null; admin_commented_by_name?: string | null
+  team_id?: number | null; team_name?: string | null; project_label?: string | null; template?: string | null
+}
+
+export interface ReportSectionDraft { id: string; enabled: boolean; text: string; note: string }
+export interface ReportSection extends ReportSectionDraft { title: string; editable: boolean; facts: string[]; original: string }
+export interface ReportTemplate { id: string; name: string; audience: string; description: string; sections: string[] }
+export interface ReportTemplates { sections: Record<string, string>; templates: ReportTemplate[] }
+export interface ReportAnalytics {
+  date_from: string; date_to: string
+  days: {
+    date: string; has_data: boolean; has_attendance: boolean; partial: boolean; team_members: number; present: number
+    on_leave: number; absent: number; scenes_assigned: number; scenes_submitted: number; scenes_approved: number
+    scenes_rejected: number; pending_reviews: number; delayed_assignments: number
+  }[]
+  projects: { code: string; title: string; scenes_submitted: number; scenes_approved: number; scenes_rejected: number }[]
+  artists: { user_id: number; name: string; days_present: number; scenes_submitted: number; scenes_approved: number; scenes_rejected: number }[]
 }
 
 export interface TeamReportStatus {
@@ -264,6 +284,7 @@ export interface Report extends ReportListItem {
   metrics: ReportMetrics
   lead_input?: LeadInput | null
   narrative: { summary: string; highlights: string[]; concerns: string[] }
+  sections?: ReportSection[] | null
   ai_note: string | null; body: string; approved_by_name: string | null
   gmail_message_id: string | null; gmail_draft_id: string | null; email_error: string | null
 }

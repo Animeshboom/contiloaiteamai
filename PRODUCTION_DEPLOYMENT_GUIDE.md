@@ -214,3 +214,19 @@ Migrations are forward-only. If a deploy with a new migration must be rolled bac
 | GitHub Actions | Free minutes for your account type (unlimited for public repos) | CI is ~5 min per push |
 
 Upgrade path, when needed: Render Starter plus a persistent disk (`/app/data`), or object storage for uploads.
+
+## Project banners and profile pictures (migration 0019)
+
+The code is safe to deploy before the migration: banners show the default background, people keep their
+initials, and uploads answer "not available yet".
+
+1. Take a database backup.
+2. Run `alembic upgrade head` yourself. It only creates `project_banners` and `user_avatars`, with row level
+   security on and no policies. Nothing existing is changed. Never run it automatically.
+3. Storage. On Vercel (or any host without a lasting disk):
+   - In Supabase, Storage, create a bucket named `studiotrack-images`. Leave **Public bucket** off and add no
+     access policies: only the API, with the service role key, reads and writes it.
+   - Set `IMAGE_STORAGE=supabase` on the backend. `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` must be set.
+   - On a host with a lasting disk, keep `IMAGE_STORAGE=local`; images go under `UPLOAD_DIR/images`, so
+     include that folder in file backups.
+4. Redeploy the backend and upload one test banner.

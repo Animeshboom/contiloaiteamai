@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react"
-import { Link, Navigate, NavLink, Outlet, useNavigate } from "react-router-dom"
+import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom"
 import {
   Bell, Building2, CalendarCheck, CalendarOff, Clock, FileText, ChevronDown, ClipboardList, Clapperboard, Film, KeyRound, LayoutDashboard, LogOut, Menu,
   CalendarDays, History, Inbox, ListChecks, Megaphone, MessageSquare, ScrollText, MessageSquareText, Send, Settings, UserCircle2, Users, X,
@@ -8,6 +8,8 @@ import {
 import { ChangePasswordDialog } from "@/components/change-password"
 import { ChatLiveProvider } from "@/components/chat-live"
 import { NotificationBell } from "@/components/notifications"
+import { StudioArt } from "@/components/reports/art"
+import "@/components/reports/reports.css"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { Button } from "@/components/ui/button"
 import {
@@ -16,7 +18,9 @@ import {
 import { useAuth } from "@/lib/auth-context"
 import { useChatUnread } from "@/lib/chat"
 import { useLeave, useSubmissions } from "@/lib/queries"
-import { formatCurrentStudioTime, getStudioTimezone, initials, titleCase } from "@/lib/format"
+import { AvatarDialog } from "@/components/avatar-dialog"
+import { MyAvatar } from "@/components/user-avatar"
+import { formatCurrentStudioTime, getStudioTimezone, titleCase } from "@/lib/format"
 import type { Role } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -33,7 +37,7 @@ export const NAV: Record<Role, NavItem[]> = {
     { to: "/admin/leave", label: "Leave", icon: <CalendarDays />, badge: "leave" },
     { to: "/admin/announcements", label: "Announcements", icon: <Megaphone /> },
     { to: "/admin/holidays", label: "Holidays", icon: <CalendarOff /> },
-    { to: "/admin/reports", label: "Reports", icon: <FileText /> },
+    { to: "/admin/reports", label: "EOD Reports", icon: <FileText /> },
     { to: "/admin/chat", label: "Chat", icon: <MessageSquare />, badge: "chat" },
     { to: "/admin/activity", label: "Activity", icon: <ScrollText /> },
     { to: "/admin/settings", label: "Settings", icon: <Settings /> },
@@ -103,6 +107,19 @@ function Brand() {
   )
 }
 
+/** The report pages' wordmark. */
+function ReportsBrand() {
+  return (
+    <div className="flex items-center gap-2.5 px-1">
+      <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-[#e5384f] to-[#a4172f] shadow-md"><Clapperboard className="size-6 text-white" /></span>
+      <div className="leading-tight">
+        <div className="text-base font-extrabold tracking-tight text-white">StudioTrack AI</div>
+        <div className="text-[9px] font-medium text-white/80">Animation Production Management</div>
+      </div>
+    </div>
+  )
+}
+
 function SidebarNav({ role, onNavigate }: { role: Role; onNavigate?: () => void }) {
   const pending = useSubmissions({ status: "pending_review" }, role === "team_lead")
   const leave = useLeave({ status: "pending" }, role !== "artist")
@@ -141,7 +158,9 @@ export function AppShell() {
   const navigate = useNavigate()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [pwOpen, setPwOpen] = useState(false)
+  const [avatarOpen, setAvatarOpen] = useState(false)
   const [studioTime, setStudioTime] = useState(() => formatCurrentStudioTime())
+  const reports = /\/reports(\/|$)/.test(useLocation().pathname)
 
   useEffect(() => {
     const t = setInterval(() => setStudioTime(formatCurrentStudioTime()), 5000)
@@ -155,18 +174,19 @@ export function AppShell() {
   if (user.role === "admin" && mfaSetupRequired) return <Navigate to="/admin/two-step" replace />
 
   const sidebar = (
-    <div className="flex h-full flex-col gap-6 px-3 py-4">
-      <Brand />
-      <div className="px-2.5 font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground/70">{ROLE_LABEL[user.role]} workspace</div>
+    <div className={cn("flex h-full flex-col px-3 py-4", reports ? "gap-4 overflow-y-auto" : "gap-6")}>
+      {reports ? <ReportsBrand /> : <Brand />}
+      {!reports && <div className="px-2.5 font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground/70">{ROLE_LABEL[user.role]} workspace</div>}
       <SidebarNav role={user.role} onNavigate={() => setMobileOpen(false)} />
       <StudioClock />
+      {reports && <div className="-mx-3 -mb-4 shrink-0"><StudioArt /></div>}
     </div>
   )
 
   return (
     <ChatLiveProvider>
-    <div className="min-h-screen">
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 border-r bg-sidebar lg:block">{sidebar}</aside>
+    <div className={cn("min-h-screen", reports && "st-shell-reports")}>
+      <aside className={cn("fixed inset-y-0 left-0 z-30 hidden border-r bg-sidebar lg:block", reports ? "w-52" : "w-60")}>{sidebar}</aside>
 
       {mobileOpen && (
         <div className="fixed inset-0 z-40 lg:hidden">
@@ -180,18 +200,19 @@ export function AppShell() {
         </div>
       )}
 
-      <div className="lg:pl-60">
+      <div className={reports ? "lg:pl-52" : "lg:pl-60"}>
         <header className="sticky top-0 z-20 flex h-14 items-center gap-2 border-b sm:gap-3 bg-background/85 px-4 backdrop-blur lg:px-8">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setMobileOpen(true)} aria-label="Open menu">
             <Menu />
           </Button>
-          <div className="flex-1" />
+          {/* A page may place its own controls here (the report pages put breadcrumb and project picker). */}
+          <div id="st-header-slot" className="flex min-w-0 flex-1 items-center gap-3" />
           <ThemeToggle />
           <NotificationBell />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent cursor-pointer">
-                <div className="grid size-7 place-items-center rounded-full bg-primary/15 text-[11px] font-semibold text-primary">{initials(user.full_name)}</div>
+                <MyAvatar className="size-7" />
                 <div className="hidden leading-tight sm:block">
                   <div className="text-sm font-medium">{user.full_name}</div>
                   <div className="text-[11px] text-muted-foreground">{titleCase(user.role)}{user.team ? ` · ${user.team.name}` : ""}</div>
@@ -204,13 +225,14 @@ export function AppShell() {
                 <div className="flex items-center gap-2"><UserCircle2 className="size-4" />{user.email}</div>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => setAvatarOpen(true)}><UserCircle2 />Profile picture</DropdownMenuItem>
               {/* Artists can't change their own password; an admin resets it for them. */}
               {user.role !== "artist" && <DropdownMenuItem onSelect={() => setPwOpen(true)}><KeyRound />Change password</DropdownMenuItem>}
               <DropdownMenuItem destructive onSelect={() => { logout(); navigate("/login") }}><LogOut />Sign out</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </header>
-        <main className="mx-auto max-w-7xl px-4 py-6 lg:px-8 lg:py-8">
+        <main className={reports ? "mx-auto max-w-[1600px] px-3 py-3 lg:px-4" : "mx-auto max-w-7xl px-4 py-6 lg:px-8 lg:py-8"}>
           {isEodWindow && user.role === "team_lead" && (
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 shadow-sm animate-pulse">
               <div className="flex items-center gap-2.5">
@@ -229,6 +251,7 @@ export function AppShell() {
         </main>
       </div>
       <ChangePasswordDialog open={pwOpen} onOpenChange={setPwOpen} />
+      <AvatarDialog open={avatarOpen} onOpenChange={setAvatarOpen} />
     </div>
     </ChatLiveProvider>
   )

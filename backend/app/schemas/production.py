@@ -150,6 +150,7 @@ class ProjectOut(BaseModel):
     episode_count: int = 0
     scene_count: int = 0
     can_manage: bool = False
+    banner_version: str | None = None  # None = no banner; changes with every new upload
 
 
 class ProjectDetail(ProjectOut):

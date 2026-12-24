@@ -10,9 +10,10 @@ from app.core.rate_limit import limiter
 from app.core.timeutils import studio_today
 from app.models import ReportStatus, User
 from app.schemas.reports import (
-    ReportApprove, ReportComment, ReportGenerate, ReportListItem, ReportOut, ReportSubmit, ReportUpdate,
+    ReportApprove, ReportComment, ReportGenerate, ReportListItem, ReportOut, ReportRegenerate, ReportSubmit,
+    ReportUpdate,
 )
-from app.services import report_metrics, scope
+from app.services import report_analytics, report_doc, report_metrics, scope
 from app.services import report_service as svc
 
 router = APIRouter(prefix="/reports", tags=["EOD reports"])
@@ -30,9 +31,9 @@ def preview_metrics(report_date: date | None = None, project_id: int | None = No
 
 
 @router.get("", response_model=list[ReportListItem])
-def list_reports(status: ReportStatus | None = None, user: User = Depends(require_lead_or_admin),
-                 db: Session = Depends(get_db)):
-    return [svc.to_list_item(db, r) for r in svc.list_for(db, user, status)]
+def list_reports(status: ReportStatus | None = None, date_from: date | None = None, date_to: date | None = None,
+                 user: User = Depends(require_lead_or_admin), db: Session = Depends(get_db)):
+    return [svc.to_list_item(db, r) for r in svc.list_for(db, user, status, date_from=date_from, date_to=date_to)]
 
 
 @router.post("", response_model=ReportOut, status_code=201)
@@ -47,6 +48,33 @@ def generate_report(request: Request, body: ReportGenerate, user: User = Depends
 def team_status(report_date: date | None = None, _: User = Depends(require_admin), db: Session = Depends(get_db)):
     """Admin: each team lead's report for the day and whether it has been sent."""
     return svc.team_status(db, report_date or studio_today())
+
+
+@router.get("/templates")
+def templates(_: User = Depends(require_lead_or_admin)):
+    """The built-in report templates."""
+    return {"sections": report_doc.SECTIONS, "templates": report_doc.TEMPLATES}
+
+
+@router.get("/analytics")
+@limiter.limit("20/minute")
+def analytics(request: Request, date_from: date, date_to: date, team_id: int | None = None,
+              user: User = Depends(require_lead_or_admin), db: Session = Depends(get_db)):
+    return report_analytics.compute(db, user, date_from, date_to, team_id=team_id)
+
+
+@router.post("/{report_id}/duplicate", response_model=ReportOut, status_code=201)
+@limiter.limit("10/minute")
+def duplicate_report(request: Request, report_id: int, user: User = Depends(require_lead_or_admin),
+                     db: Session = Depends(get_db)):
+    return svc.to_out(db, svc.duplicate(db, user, report_id, client_ip(request)))
+
+
+@router.post("/{report_id}/regenerate", response_model=ReportOut)
+@limiter.limit("10/minute")
+def regenerate_report(request: Request, report_id: int, body: ReportRegenerate,
+                      user: User = Depends(require_lead_or_admin), db: Session = Depends(get_db)):
+    return svc.to_out(db, svc.regenerate(db, user, report_id, body.use_ai, client_ip(request)))
 
 
 @router.post("/{report_id}/submit", response_model=ReportOut)

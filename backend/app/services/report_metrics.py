@@ -108,7 +108,7 @@ def compute(db: Session, actor: User, report_date: date, *, project_id: int | No
     for u in members:
         rec = att.get(u.id)
         per[u.id] = {
-            "name": u.full_name, "job_title": u.job_title,
+            "user_id": u.id, "name": u.full_name, "job_title": u.job_title,
             "attendance": attendance_of(u),
             "check_in": _hhmm(rec.check_in_at) if rec else None,
             "check_out": _hhmm(rec.check_out_at) if rec else None,
@@ -145,7 +145,7 @@ def compute(db: Session, actor: User, report_date: date, *, project_id: int | No
 
     def p_row(a: Assignment) -> dict:
         return proj.setdefault(a.project_id, {
-            "code": a.project.code, "title": a.project.title, "assignments_active": 0,
+            "project_id": a.project_id, "code": a.project.code, "title": a.project.title, "assignments_active": 0,
             "assignments_distributed": 0, "scenes_submitted": 0, "scenes_approved": 0, "scenes_rejected": 0,
         })
     for a, x in active:
@@ -162,6 +162,7 @@ def compute(db: Session, actor: User, report_date: date, *, project_id: int | No
 
     def slot_row(a: Assignment, x: AssignmentAssignee) -> dict:
         return {"assignment_id": a.id, "title": a.title, "project": a.project.code, "artist": x.user.full_name,
+                "artist_id": x.user_id,
                 "deadline": to_studio(a.deadline).strftime("%Y-%m-%d %H:%M"), "status": x.status.value,
                 "reported_progress_pct": x.reported_progress_pct}
 

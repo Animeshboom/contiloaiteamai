@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from "react"
-import { Link, useParams } from "react-router-dom"
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { useQueryClient } from "@tanstack/react-query"
-import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Compass, FileEdit, FolderOpen, MailCheck, MessageSquareReply, Save, Send, Undo2 } from "lucide-react"
+import { AlertTriangle, ArrowLeft, CheckCircle2, Compass, Copy, Download, FileEdit, FolderOpen, MailCheck, MessageSquareReply, Save, Send, Undo2 } from "lucide-react"
 import { toast } from "sonner"
 
 import { ErrorState, LoadingRows } from "@/components/common"
 import { LeadNotesCard } from "@/components/lead-notes"
 import { ReportMetricsView } from "@/components/report-metrics"
 import { AiStatusBadge, ReportStatusBadge } from "@/components/report-status"
+import { ReportDocument, SectionEditor, sectionsValue, type SectionsValue } from "@/components/reports/sections"
+import { WorkflowSteps } from "@/components/reports/steps"
+import "@/components/reports/reports.css"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { ConfirmDialog } from "@/components/ui/dialog"
@@ -17,28 +20,12 @@ import { api, errorMessage } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { formatDate, formatDateTime } from "@/lib/format"
 import { useAction, useRecipients, useReport } from "@/lib/queries"
+import { useReportTemplates } from "@/lib/report-queries"
 import type { Report } from "@/lib/types"
-import { cn } from "@/lib/utils"
 
-const STEPS = ["draft", "approved", "sent"] as const
-
-function Steps({ status }: { status: Report["status"] }) {
-  const idx = status === "failed" ? 1 : STEPS.indexOf(status as (typeof STEPS)[number])
-  return (
-    <ol className="flex items-center gap-2 text-xs">
-      {["Draft & review", "Approved by lead", "Sent via Gmail"].map((label, i) => (
-        <li key={label} className="flex items-center gap-2">
-          <span className={cn("grid size-5 place-items-center rounded-full border font-mono text-[10px]",
-            i < idx || status === "sent" ? "border-success bg-success/15 text-success" : i === idx ? "border-primary text-primary" : "text-muted-foreground")}>
-            {i < idx || status === "sent" ? <Check className="size-3" /> : i + 1}
-          </span>
-          <span className={i <= idx ? "text-foreground" : "text-muted-foreground"}>{label}</span>
-          {i < 2 && <span className="h-px w-6 bg-border" />}
-        </li>
-      ))}
-    </ol>
-  )
-}
+/** What the editor holds for a report: its sections when it has them, otherwise its text. */
+const textOf = (r: Report) => (r.sections ? JSON.stringify(sectionsValue(r.template ?? "standard", r.sections)) : r.body)
+const textPatch = (sectioned: boolean, text: string) => (sectioned ? (JSON.parse(text) as SectionsValue) : { body: text })
 
 const sameList = (a: string[], b: string[]) => [...a].sort().join() === [...b].sort().join()
 
@@ -59,42 +46,49 @@ export default function ReportDetailPage() {
   const base = user?.role === "admin" ? "/admin/reports" : "/lead/reports"
   const { data: r, isLoading, error, refetch } = useReport(Number(id))
   const recipientsQ = useRecipients()
+  const templates = useReportTemplates().data?.templates ?? []
+  const navigate = useNavigate()
+  const [params, setParams] = useSearchParams()
   const authorized = (recipientsQ.data ?? []).filter((x) => x.is_active)
 
   const [subject, setSubject] = useState("")
   const [body, setBody] = useState("")
   const [recipients, setRecipients] = useState<string[]>([])
   const [confirm, setConfirm] = useState(false)
+  const [confirmSubmit, setConfirmSubmit] = useState(false)
+  const [confirmRewrite, setConfirmRewrite] = useState(false)
   const [sending, setSending] = useState(false)
   // The screen refreshes itself every few seconds. `known` is what the server last sent (or we last saved):
   // a field that differs from it is being edited, and new server data must not replace it.
   const known = useRef<{ id: number; subject: string; body: string; recipients: string[] } | null>(null)
   const [changedElsewhere, setChangedElsewhere] = useState(false)
   const loadServer = (from: Report) => {
-    known.current = { id: from.id, subject: from.subject, body: from.body, recipients: from.recipients }
-    setSubject(from.subject); setBody(from.body); setRecipients(from.recipients); setChangedElsewhere(false)
+    known.current = { id: from.id, subject: from.subject, body: textOf(from), recipients: from.recipients }
+    setSubject(from.subject); setBody(textOf(from)); setRecipients(from.recipients); setChangedElsewhere(false)
   }
   useEffect(() => {
     if (!r) return
     const was = known.current
     if (!was || was.id !== r.id) return loadServer(r)
-    known.current = { id: r.id, subject: r.subject, body: r.body, recipients: r.recipients }
+    const fresh = textOf(r)
+    known.current = { id: r.id, subject: r.subject, body: fresh, recipients: r.recipients }
     let clash = false
     if (subject === was.subject) setSubject(r.subject)
     else if (r.subject !== was.subject && r.subject !== subject) clash = true
-    if (body === was.body) setBody(r.body)
-    else if (r.body !== was.body && r.body !== body) clash = true
+    if (body === was.body) setBody(fresh)
+    else if (fresh !== was.body && fresh !== body) clash = true
     if (sameList(recipients, was.recipients)) setRecipients(r.recipients)
     else if (!sameList(r.recipients, was.recipients) && !sameList(r.recipients, recipients)) clash = true
     if (clash) setChangedElsewhere(true)
-  }, [r?.id, r?.subject, r?.body, r?.recipients.join()]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [r?.id, r?.subject, r?.body, r?.recipients.join(), r && textOf(r)]) // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Save the edited text. Once sent to the admin only the recipients can still change. */
   async function patchText() {
     const locked = !!r?.submitted_at
-    const sent = { subject, body, recipients }
-    await api.patch(`/reports/${id}`, locked ? { recipients } : sent)
-    known.current = { ...known.current!, ...(locked ? { recipients } : sent) }
+    // Untouched text is not sent back: a save of the recipients alone must not count as rewriting the report.
+    const text = body === known.current?.body ? {} : textPatch(!!r?.sections, body)
+    await api.patch(`/reports/${id}`, locked ? { recipients } : { subject, recipients, ...text })
+    known.current = { ...known.current!, ...(locked ? { recipients } : { subject, body, recipients }) }
     setChangedElsewhere(false)
   }
 
@@ -113,12 +107,29 @@ export default function ReportDetailPage() {
     if (!was || was.id !== r.id || issues === was.text) setIssues(r.issues ?? "")
   }, [r?.id, r?.issues]) // eslint-disable-line react-hooks/exhaustive-deps
   const submitToAdmin = useAction(async () => {
-    if (r?.status === "draft" && !r.submitted_at && (subject !== r.subject || body !== r.body)) await patchText()
+    if (r?.status === "draft" && !r.submitted_at && (subject !== r.subject || body !== textOf(r))) await patchText()
     return api.post<Report>(`/reports/${id}/submit`, issues.trim() ? { issues: issues.trim() } : {})
   }, { success: "Sent to admin", invalidate: [...invalidate, ["notifications"]] })
   const reply = useAction(() => api.post<Report>(`/reports/${id}/comment`, { comment: comment.trim() }), {
     success: "Reply saved — the lead can see it", invalidate, onSuccess: () => setComment(""),
   })
+
+  const duplicate = useAction(() => api.post<Report>(`/reports/${id}/duplicate`), {
+    success: "Copied into a new draft", invalidate, onSuccess: (x) => navigate(`${base}/${x.id}`),
+  })
+  const rewrite = useAction(async () => {
+    if (subject !== r!.subject || body !== textOf(r!) || !sameList(recipients, r!.recipients)) await patchText()  // keep unsaved edits
+    const fresh = await api.post<Report>(`/reports/${id}/regenerate`, { use_ai: !!config?.ai_enabled })
+    loadServer(fresh)
+    return fresh
+  }, { success: "Wording regenerated. The figures did not change.", invalidate, onSuccess: () => setConfirmRewrite(false) })
+  // Opened from history with "Download PDF": print once the report is on screen.
+  const wantsPrint = params.get("print") === "1"
+  useEffect(() => {
+    if (!wantsPrint || !r) return
+    setParams({}, { replace: true })
+    setTimeout(() => window.print(), 300)
+  }, [wantsPrint, !!r]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A failed background refresh keeps the report (and what is being typed) on screen.
   if (error && !r) return <ErrorState error={error} onRetry={refetch} />
@@ -133,10 +144,14 @@ export default function ReportDetailPage() {
   const emailOn = config?.email_enabled !== false
   const locked = !!r.submitted_at
   const editable = isDraft && !locked
-  const textDiffers = subject.trim() !== r.subject || body !== r.body
+  const serverText = textOf(r)
+  const textDiffers = subject.trim() !== r.subject || body !== serverText
   const unsent = locked && !!known.current && textDiffers  // typed, but the report was sent without it
   const unsentIssues = locked && !isAdmin && !!issues.trim() && issues.trim() !== (r.issues ?? "").trim()
-  const dirty = isDraft && ((editable && (subject !== r.subject || body !== r.body)) || !sameList(recipients, r.recipients))
+  const dirty = isDraft && ((editable && (subject !== r.subject || body !== serverText)) || !sameList(recipients, r.recipients))
+  const value = r.sections && body.startsWith("{") ? (JSON.parse(body) as SectionsValue) : null
+  const leadNotes = r.body.match(/──── TEAM LEAD NOTES ────[\s\S]*?──── END OF TEAM LEAD NOTES ────/)?.[0] ?? ""
+  const footer = r.body.slice(r.body.lastIndexOf("\n—\n") + 3)
 
   /** Explicit two-step action by the lead: approve exactly this text + recipients, then send. */
   async function approveAndSend() {
@@ -159,8 +174,15 @@ export default function ReportDetailPage() {
   }
 
   return (
-    <>
-      <Button variant="ghost" size="sm" asChild className="-ml-2 mb-3"><Link to={base}><ArrowLeft />All reports</Link></Button>
+    <div className="st-reports -mx-2 rounded-2xl p-2 sm:-mx-3 sm:p-3">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <Button variant="ghost" size="sm" asChild className="-ml-2"><Link to={base}><ArrowLeft />All reports</Link></Button>
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" loading={duplicate.isPending} disabled={dirty || notesUnsaved} title={dirty || notesUnsaved ? "Save first" : undefined} onClick={() => duplicate.mutate(undefined)}><Copy />Duplicate</Button>
+          <Button variant="outline" size="sm" disabled={dirty} title={dirty ? "Save first" : "Choose “Save as PDF” in the print window"} onClick={() => window.print()}><Download />Download PDF</Button>
+        </div>
+      </div>
+      <div className="mb-4"><WorkflowSteps current={r.status === "sent" || r.submitted_at ? 7 : r.status === "approved" || r.status === "failed" ? 6 : dirty ? 5 : 4} /></div>
       <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -171,7 +193,6 @@ export default function ReportDetailPage() {
           <h1 className="mt-1 text-xl font-semibold tracking-tight">{formatDate(r.report_date, true)}</h1>
           <p className="text-sm text-muted-foreground">Generated by {r.created_by_name} · {formatDateTime(r.created_at)} · {r.metrics.as_of}</p>
         </div>
-        {emailOn && <Steps status={r.status} />}
       </div>
 
       {!!error && (
@@ -278,8 +299,26 @@ export default function ReportDetailPage() {
         </Card>
       )}
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_26rem]">
-        <Card>
+      {!value && <pre className="st-print hidden whitespace-pre-wrap font-mono text-xs">{r.subject + "\n\n" + r.body}</pre>}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
+        {value && r.sections ? (
+          <div className="min-w-0">
+            <Field label="Subject" htmlFor="rp-subj"><Input id="rp-subj" value={subject} disabled={!editable} onChange={(e) => setSubject(e.target.value)} /></Field>
+            {/* Phones switch between the two; from a laptop up they sit side by side. */}
+            <Tabs defaultValue={editable ? "edit" : "preview"} className="mt-3">
+              <TabsList className="lg:hidden"><TabsTrigger value="edit">Editor</TabsTrigger><TabsTrigger value="preview">Preview</TabsTrigger></TabsList>
+              <div className="grid items-start gap-3 lg:grid-cols-[18rem_minmax(0,1fr)]">
+                <TabsContent value="edit" forceMount className="rp-card mt-3 p-3 data-[state=inactive]:hidden lg:!block">
+                  <SectionEditor value={value} info={r.sections} templates={templates} editable={editable} regenerating={rewrite.isPending}
+                    onChange={(v) => setBody(JSON.stringify(v))} onRegenerate={() => setConfirmRewrite(true)} />
+                </TabsContent>
+                <TabsContent value="preview" forceMount className="mt-3 min-w-0 data-[state=inactive]:hidden lg:!block print:!block">
+                  <ReportDocument subject={subject} value={value} info={r.sections} header={r.body.split("\n\n")[0]} notes={leadNotes} footer={footer} />
+                </TabsContent>
+              </div>
+            </Tabs>
+          </div>
+        ) : <Card>
           <CardHeader>
             <CardTitle>{emailOn ? "Email" : "Report"}</CardTitle>
             <CardDescription>
@@ -310,7 +349,7 @@ export default function ReportDetailPage() {
               </TabsContent>
             </Tabs>
           </CardContent>
-        </Card>
+        </Card>}
 
         <div className="space-y-6">
           <LeadNotesCard report={r} editable={!isAdmin && isDraft && !r.submitted_at} onUnsavedChange={setNotesUnsaved}
@@ -328,7 +367,7 @@ export default function ReportDetailPage() {
                 </Field>
                 {editable && <Button variant="outline" disabled={!dirty} loading={save.isPending} onClick={() => save.mutate(undefined)}><Save />Save draft</Button>}
                 {notesUnsaved && editable && <p className="text-xs text-warning">Save your team lead notes first, so they reach the admin.</p>}
-                <Button disabled={!!r.submitted_at || (notesUnsaved && editable)} loading={submitToAdmin.isPending} onClick={() => submitToAdmin.mutate(undefined)}>
+                <Button disabled={!!r.submitted_at || (notesUnsaved && editable)} loading={submitToAdmin.isPending} onClick={() => setConfirmSubmit(true)}>
                   <Send />{r.submitted_at ? `Sent to admin at ${formatDateTime(r.submitted_at)}` : "Send to admin"}
                 </Button>
               </CardContent>
@@ -405,7 +444,7 @@ export default function ReportDetailPage() {
                   <Button variant="outline" disabled={!dirty} loading={save.isPending} onClick={() => save.mutate(undefined)}><Save />Save draft</Button>
                   <Button variant="outline" loading={draft.isPending} disabled={dirty || unsent || recipients.length === 0} onClick={() => draft.mutate(undefined)}
                     title={dirty ? "Save first" : undefined}><MailCheck />Save to Gmail drafts</Button>
-                  <Button disabled={unsent || recipients.length === 0 || body.trim().length < 10} onClick={() => setConfirm(true)}><Send />Approve &amp; send…</Button>
+                  <Button disabled={unsent || recipients.length === 0 || (!value && body.trim().length < 10)} onClick={() => setConfirm(true)}><Send />Approve &amp; send…</Button>
                 </>
               )}
               {(r.status === "approved" || r.status === "failed") && (
@@ -419,7 +458,7 @@ export default function ReportDetailPage() {
             </CardContent>
           </Card>}
 
-          <ReportMetricsView m={r.metrics} compact />
+          {!value && <ReportMetricsView m={r.metrics} compact />}
         </div>
       </div>
 
@@ -432,6 +471,16 @@ export default function ReportDetailPage() {
         </>}
         onConfirm={approveAndSend}
       />
-    </>
+      <ConfirmDialog
+        open={confirmSubmit} onOpenChange={setConfirmSubmit} loading={submitToAdmin.isPending} confirmLabel="Send"
+        title="Send this report to the admin?" description="The report is locked once it is sent."
+        onConfirm={() => submitToAdmin.mutate(undefined, { onSettled: () => setConfirmSubmit(false) })}
+      />
+      <ConfirmDialog
+        open={confirmRewrite} onOpenChange={setConfirmRewrite} loading={rewrite.isPending} confirmLabel="Regenerate"
+        title="Regenerate the wording?" description="Your edits are saved first. Then the summary, achievements and risks wording is written again. Notes and figures stay."
+        onConfirm={() => rewrite.mutate(undefined)}
+      />
+    </div>
   )
 }

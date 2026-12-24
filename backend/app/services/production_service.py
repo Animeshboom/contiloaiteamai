@@ -11,7 +11,7 @@ from app.schemas.production import (
     SceneCreate, SceneOut, SceneUpdate, ScreenplayImportRequest, ParsedSceneItem,
     BreakdownImportRequest, EpisodeImportResult,
 )
-from app.services import audit, scope
+from app.services import audit, media, scope
 
 
 def _live_scenes(ep: Episode) -> list[Scene]:
@@ -22,7 +22,10 @@ def _live_episodes(p: Project) -> list[Episode]:
     return [e for e in p.episodes if e.deleted_at is None]
 
 
-def _project_out(db: Session, actor: User, p: Project, detail: bool = False) -> ProjectOut | ProjectDetail:
+def _project_out(db: Session, actor: User, p: Project, detail: bool = False,
+                 banners: dict[int, str] | None = None) -> ProjectOut | ProjectDetail:
+    if banners is None:
+        banners = media.banner_versions(db, [p.id])
     eps = _live_episodes(p)
     team_name = db.scalar(select(Team.name).where(Team.id == p.team_id)) if p.team_id else None
     base = dict(
@@ -30,6 +33,7 @@ def _project_out(db: Session, actor: User, p: Project, detail: bool = False) -> 
         status=p.status, start_date=p.start_date, expected_completion_date=p.expected_completion_date,
         team_id=p.team_id, team_name=team_name, created_at=p.created_at, episode_count=len(eps),
         scene_count=sum(len(_live_scenes(e)) for e in eps), can_manage=scope.can_manage_project(db, actor, p),
+        banner_version=banners.get(p.id),
     )
     if not detail:
         return ProjectOut(**base)
@@ -46,7 +50,9 @@ def list_projects(db: Session, actor: User, status: ProjectStatus | None = None)
     q = scope.project_query(db, actor)
     if status:
         q = q.where(Project.status == status)
-    return [_project_out(db, actor, p) for p in db.scalars(q.order_by(Project.created_at.desc()))]
+    projects = list(db.scalars(q.order_by(Project.created_at.desc())))
+    banners = media.banner_versions(db, [p.id for p in projects])
+    return [_project_out(db, actor, p, banners=banners) for p in projects]
 
 
 def get_project(db: Session, actor: User, project_id: int) -> ProjectDetail:

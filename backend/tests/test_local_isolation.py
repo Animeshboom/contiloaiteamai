@@ -123,7 +123,7 @@ def test_alembic_says_which_database_it_will_change(url, label):
 def test_an_existing_local_database_is_brought_up_to_date_without_losing_data(tmp_path, revision):
     url = f"sqlite:///{(tmp_path / 'old.db').as_posix()}"
     old = create_engine(url)
-    newer = {"trusted_devices"}  # added by a later migration
+    newer = {"trusted_devices", "project_banners", "user_avatars"}  # added by later migrations
     Base.metadata.create_all(old, tables=[t for t in Base.metadata.sorted_tables if t.name not in newer])
     with old.begin() as c:
         c.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
@@ -132,7 +132,7 @@ def test_an_existing_local_database_is_brought_up_to_date_without_losing_data(tm
     done = run(BACKEND, "-m", "scripts.init_local_db", DATABASE_URL=url, ENVIRONMENT="development")
     assert done.returncode == 0, done.stdout + done.stderr[-1500:]
     with old.connect() as c:
-        assert MigrationContext.configure(c).get_current_revision() == "c8e5f6a7b914"
+        assert MigrationContext.configure(c).get_current_revision() == "d9f6a7b8c025"
         assert inspect(old).has_table("trusted_devices")
         assert c.execute(text("SELECT name FROM teams")).scalar_one() == "Keep me"
     old.dispose()

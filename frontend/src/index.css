@@ -240,3 +240,44 @@
 @media (prefers-reduced-motion: reduce) {
   .st-loader:before, .st-loader svg * { animation: none !important; }
 }
+
+/* ---------- production workspace ---------- */
+/* Default project banner: a dim set lit from one side by a crimson lamp. The lower shade keeps titles readable over any picture. */
+.st-banner {
+  background:
+    radial-gradient(90% 140% at 85% 0%, oklch(0.48 0.19 27.5 / 0.75), transparent 60%),
+    linear-gradient(120deg, oklch(0.16 0.01 260), oklch(0.27 0.03 280));
+}
+.st-banner:has(h2)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -5;
+  background: linear-gradient(to top, rgb(0 0 0 / 0.82), rgb(0 0 0 / 0.35) 55%, transparent);
+}
+.st-banner > img, .st-banner > div:empty { z-index: -10; }
+
+.st-collapse { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows 0.25s ease, visibility 0.25s; }
+.st-collapse.is-open { grid-template-rows: 1fr; visibility: visible; }
+
+@keyframes st-fade-in { from { opacity: 0; } }
+@keyframes st-fade-out { to { opacity: 0; } }
+@keyframes st-modal-in { from { opacity: 0; scale: 0.96; } }
+@keyframes st-modal-out { to { opacity: 0; scale: 0.96; } }
+@keyframes st-grow-x { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+
+.st-fade { animation: st-fade-in 0.4s ease; }
+.st-grow { animation: st-grow-x 0.7s ease-out; }
+.st-overlay[data-state="open"] { animation: st-fade-in 0.18s ease; }
+.st-overlay[data-state="closed"] { animation: st-fade-out 0.15s ease; }
+.st-modal[data-state="open"] { animation: st-modal-in 0.2s ease-out; }
+.st-modal[data-state="closed"] { animation: st-modal-out 0.15s ease-in; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

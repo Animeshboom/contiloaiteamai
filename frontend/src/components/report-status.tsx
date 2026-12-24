@@ -2,7 +2,7 @@ import { Badge } from "@/components/ui/badge"
 import type { AiStatus, ReportStatus } from "@/lib/types"
 
 const TONE = { draft: "neutral", approved: "amber", sent: "green", failed: "red" } as const
-const LABEL: Record<ReportStatus, string> = { draft: "Draft", approved: "Approved", sent: "Sent", failed: "Send failed" }
+const LABEL: Record<ReportStatus, string> = { draft: "Draft", approved: "Ready", sent: "Sent", failed: "Send failed" }
 
 export function ReportStatusBadge({ status }: { status: ReportStatus }) {
   return <Badge tone={TONE[status]} dot>{LABEL[status]}</Badge>

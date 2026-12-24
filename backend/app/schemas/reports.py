@@ -12,6 +12,7 @@ class ReportGenerate(BaseModel):
     artist_id: int | None = None
     team_id: int | None = None  # admin: any team; lead: one of theirs (required with several)
     use_ai: bool = True
+    template: str | None = Field(default=None, max_length=20)  # None: the classic full report
 
 
 class ReportLink(BaseModel):
@@ -27,12 +28,25 @@ class LeadInput(BaseModel):
     links: list[ReportLink] = Field(default_factory=list, max_length=20)
 
 
+class ReportSection(BaseModel):
+    id: str = Field(max_length=30)
+    enabled: bool = True
+    text: str = Field(default="", max_length=5000)
+    note: str = Field(default="", max_length=5000)
+
+
+class ReportRegenerate(BaseModel):
+    use_ai: bool = True
+
+
 class ReportUpdate(BaseModel):
     """Team lead edits the email before approving."""
     subject: str | None = Field(default=None, min_length=3, max_length=300)
     body: str | None = Field(default=None, min_length=10, max_length=100_000)
     recipients: list[EmailStr] | None = Field(default=None, max_length=50)
     lead_input: LeadInput | None = None
+    sections: list[ReportSection] | None = Field(default=None, max_length=20)  # sectioned reports only
+    template: str | None = Field(default=None, max_length=20)
 
 
 class ReportSubmit(BaseModel):
@@ -63,6 +77,10 @@ class ReportListItem(BaseModel):
     delivery_status: str | None
     filters: dict
     auto_generated: bool = False
+    team_id: int | None = None
+    team_name: str | None = None
+    project_label: str | None = None
+    template: str | None = None
     issues: str | None = None
     submitted_at: datetime | None = None
     submitted_by_name: str | None = None
@@ -75,6 +93,7 @@ class ReportOut(ReportListItem):
     metrics: dict
     lead_input: dict | None = None
     narrative: dict
+    sections: list[dict] | None = None
     ai_note: str | None
     body: str
     approved_by_name: str | None

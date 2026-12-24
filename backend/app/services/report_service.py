@@ -17,7 +17,9 @@ from app.models import (
     AuditLog, AuthorizedRecipient, DailyReport, EmailLog, EmailStatus, ReportStatus, Role, RoleName, Team, User,
 )
 from app.schemas.reports import ReportGenerate, ReportListItem, ReportOut, ReportUpdate
-from app.services import ai_provider, audit, email_service, notification_service, report_ai, report_metrics, scope
+from app.services import (
+    ai_provider, audit, email_service, notification_service, report_ai, report_doc, report_metrics, scope,
+)
 
 
 # ---------------- rendering ----------------
@@ -154,6 +156,30 @@ def _subject(m: dict) -> str:
     return f"Daily production report — {_fmt_date(m['report_date'])} · {scope_label}"
 
 
+def render_doc(m: dict, doc: dict, ai_status: str) -> str:
+    """Body of a sectioned report, with the same heading and closing line as the classic one."""
+    header = [f"{get_settings().app_name} — Daily Production Report",
+              f"Date: {_fmt_date(m['report_date'])} ({m['as_of']})"]
+    if m["scope"]["teams"]:
+        header.append("Team: " + ", ".join(m["scope"]["teams"]))
+    if m["scope"]["filters"]:
+        header.append("Filters: " + ", ".join(f"{k}: {v}" for k, v in m["scope"]["filters"].items()
+                                              if doc["template"] != "client" or k != "artist"))
+    source = (f"Narrative drafted by {doc.get('source') or 'AI'} from the figures above" if ai_status == "generated"
+              else "Narrative generated from a template")
+    footer = (f"All figures are computed from {get_settings().app_name} records. {source}; reviewed and approved "
+              "by the team lead before sending.")
+    return report_doc.render(doc, m, header, footer, render_attendance)
+
+
+def _lead_input_for(r: DailyReport) -> dict | None:
+    """What of the lead's notes goes into the body: a client never gets blockers or remarks on artists."""
+    n = r.narrative or {}
+    if r.lead_input and (n.get("client") or (n.get("doc") or {}).get("template") == "client"):
+        return {**r.lead_input, "blockers": None, "artist_remarks": {}}
+    return r.lead_input
+
+
 # ---------------- access ----------------
 
 def _query(db: Session, user: User):
@@ -177,8 +203,13 @@ def get(db: Session, user: User, report_id: int, *, lock: bool = False) -> Daily
     return r
 
 
-def list_for(db: Session, user: User, status: ReportStatus | None = None, limit: int = 100) -> list[DailyReport]:
+def list_for(db: Session, user: User, status: ReportStatus | None = None, limit: int = 100,
+             date_from: date | None = None, date_to: date | None = None) -> list[DailyReport]:
     q = _query(db, user)
+    if date_from:
+        q = q.where(DailyReport.report_date >= date_from)
+    if date_to:
+        q = q.where(DailyReport.report_date <= date_to)
     if status:
         q = q.where(DailyReport.status == status)
     return list(db.scalars(q.order_by(DailyReport.report_date.desc(), DailyReport.id.desc()).limit(limit)))
@@ -191,7 +222,11 @@ def _names(db: Session, ids: set[int | None]) -> dict[int, str]:
 
 def to_list_item(db: Session, r: DailyReport) -> ReportListItem:
     n = _names(db, {r.created_by_id, r.sent_by_id, r.submitted_by_id, r.admin_commented_by_id})
+    team = db.get(Team, r.team_id) if r.team_id else None
     return ReportListItem(id=r.id, report_date=r.report_date, status=r.status, subject=r.subject, recipients=r.recipients,
+                          team_id=r.team_id, team_name=team.name if team else None,
+                          project_label=(((r.metrics or {}).get("scope") or {}).get("filters") or {}).get("project"),
+                          template=((r.narrative or {}).get("doc") or {}).get("template"),
                           ai_status=r.ai_status, created_by_name=n.get(r.created_by_id, "—"), created_at=r.created_at,
                           approved_at=r.approved_at, sent_at=r.sent_at, sent_by_name=n.get(r.sent_by_id),
                           delivery_status=r.delivery_status, filters=r.filters, auto_generated=r.auto_generated,
@@ -205,7 +240,8 @@ def to_out(db: Session, r: DailyReport) -> ReportOut:
     err = db.scalar(select(EmailLog.error).where(EmailLog.entity_type == "daily_report", EmailLog.entity_id == r.id)
                     .order_by(EmailLog.id.desc()).limit(1)) if r.status == ReportStatus.FAILED else None
     base = to_list_item(db, r).model_dump()
-    return ReportOut(**base, metrics=r.metrics, lead_input=r.lead_input, narrative=r.narrative, ai_note=r.ai_note, body=r.body,
+    doc = (r.narrative or {}).get("doc")
+    return ReportOut(**base, sections=report_doc.view(doc, r.metrics, render_attendance) if doc else None, metrics=r.metrics, lead_input=r.lead_input, narrative=r.narrative, ai_note=r.ai_note, body=r.body,
                      approved_by_name=n.get(r.approved_by_id), gmail_message_id=r.gmail_message_id,
                      gmail_draft_id=r.gmail_draft_id, email_error=err)
 
@@ -283,18 +319,25 @@ def generate(db: Session, actor: User, data: ReportGenerate, ip: str | None, *, 
             if len(led) > 1 and staffed:
                 team_id = staffed[0]
         own_team_id = team_id or (next(iter(led)) if len(led) == 1 else None)
+    if data.template:
+        report_doc.template(data.template)  # refuse an unknown one before doing any work
+    use_ai = data.use_ai and data.template != "client"  # client wording is fixed, so nothing internal can slip in
     metrics = report_metrics.compute(db, actor, d, project_id=data.project_id, episode_id=data.episode_id,
                                      artist_id=data.artist_id, team_id=team_id)
-    result = report_ai.generate(metrics, use_ai=data.use_ai,
-                                cfg=ai_provider.active_config(db) if data.use_ai else None)
+    result = report_ai.generate(metrics, use_ai=use_ai, cfg=ai_provider.active_config(db) if use_ai else None)
     narrative = result.narrative.model_dump()
+    source = f"{result.provider} ({result.model})" if result.provider else None
+    if data.template:
+        narrative["doc"] = {**report_doc.build(data.template, metrics, narrative), "source": source}
+        body = render_doc(metrics, narrative["doc"], result.status)
+    else:
+        body = render_body(metrics, narrative, result.status, source)
     r = DailyReport(
         report_date=d, team_id=own_team_id,
-        filters={k: v for k, v in data.model_dump(exclude={"use_ai", "report_date"}).items() if v},
+        filters={k: v for k, v in data.model_dump(exclude={"use_ai", "report_date", "template"}).items() if v},
         metrics=metrics, narrative=narrative, ai_summary=narrative["summary"],
         ai_generated=result.status == "generated", ai_status=result.status, ai_note=result.note,
-        subject=_subject(metrics), body=render_body(metrics, narrative, result.status,
-                         f"{result.provider} ({result.model})" if result.provider else None),
+        subject=_subject(metrics), body=body,
         status=ReportStatus.DRAFT, recipients=default_recipients(db), created_by_id=actor.id, auto_generated=auto,
     )
     db.add(r)
@@ -391,8 +434,15 @@ def update(db: Session, actor: User, report_id: int, data: ReportUpdate, ip: str
     r = get(db, actor, report_id, lock=True)
     if r.status != ReportStatus.DRAFT:
         raise Conflict("Only draft reports can be edited. Revoke the approval first.")
+    doc = (r.narrative or {}).get("doc")
+    sectioned = data.sections is not None or data.template is not None
+    if sectioned and not doc:
+        raise Conflict("This report has no sections. Edit its text instead.")
+    edited = report_doc.edit(doc, None if data.sections is None else [s.model_dump() for s in data.sections],
+                             data.template) if sectioned else None
+    sectioned = sectioned and edited != doc
     content = ((data.subject is not None and data.subject.strip() != r.subject)
-               or (data.body is not None and data.body != r.body) or data.lead_input is not None)
+               or (data.body is not None and data.body != r.body) or data.lead_input is not None or sectioned)
     # What the admin was sent stays as it was. Email recipients may still be chosen.
     if r.submitted_at and content:
         raise Conflict("This report was already sent to the admin and cannot be changed. "
@@ -401,6 +451,10 @@ def update(db: Session, actor: User, report_id: int, data: ReportUpdate, ip: str
     if data.subject is not None:
         r.subject = data.subject.strip()
     if data.body is not None:
+        if doc and not sectioned and data.body != r.body:
+            # Text rewritten by hand: drop the sections, so a later section save cannot overwrite it.
+            client = {"client": True} if doc["template"] == "client" else {}
+            r.narrative = {**{k: v for k, v in r.narrative.items() if k != "doc"}, **client}
         r.body = data.body
     if data.recipients is not None:
         r.recipients = _authorized(db, [str(e) for e in data.recipients])
@@ -409,7 +463,10 @@ def update(db: Session, actor: User, report_id: int, data: ReportUpdate, ip: str
         known = {a["name"] for a in r.metrics.get("artists", [])}
         li["artist_remarks"] = {k: v.strip()[:500] for k, v in li["artist_remarks"].items() if k in known and v.strip()}
         r.lead_input = li
-        r.body = apply_lead_block(r.body, li)
+        r.body = apply_lead_block(r.body, _lead_input_for(r))
+    if sectioned:
+        r.narrative = {**r.narrative, "doc": edited}
+        r.body = apply_lead_block(render_doc(r.metrics, edited, r.ai_status), _lead_input_for(r))
     audit.record(db, actor_id=actor.id, action="report.edit", entity_type="daily_report", entity_id=r.id,
                  before=before, after={"subject": r.subject, "body_len": len(r.body), "recipients": r.recipients,
                                        "lead_notes": data.lead_input is not None, "content": content}, ip=ip)
@@ -440,6 +497,50 @@ def revoke(db: Session, actor: User, report_id: int, ip: str | None) -> DailyRep
     r.status = ReportStatus.DRAFT
     r.approved_by_id = r.approved_at = r.approval_token = None
     audit.record(db, actor_id=actor.id, action="report.revoke", entity_type="daily_report", entity_id=r.id, ip=ip)
+    db.commit()
+    return r
+
+
+# ---------------- copy / new wording ----------------
+
+def duplicate(db: Session, actor: User, report_id: int, ip: str | None) -> DailyReport:
+    """A new draft with the same figures and text. The original is not touched."""
+    src = get(db, actor, report_id)
+    r = DailyReport(
+        report_date=src.report_date, team_id=src.team_id, filters=dict(src.filters), metrics=dict(src.metrics),
+        narrative=dict(src.narrative), ai_summary=src.ai_summary, ai_generated=src.ai_generated,
+        ai_status=src.ai_status, ai_note=src.ai_note, subject=src.subject, body=src.body,
+        lead_input=dict(src.lead_input) if src.lead_input else None, status=ReportStatus.DRAFT,
+        recipients=default_recipients(db), created_by_id=actor.id,
+    )
+    db.add(r)
+    db.flush()
+    audit.record(db, actor_id=actor.id, action="report.duplicate", entity_type="daily_report", entity_id=r.id,
+                 after={"from": src.id}, ip=ip)
+    db.commit()
+    db.refresh(r)
+    return r
+
+
+def regenerate(db: Session, actor: User, report_id: int, use_ai: bool, ip: str | None) -> DailyReport:
+    """Write the wording again from the report's stored figures, which stay exactly as they are."""
+    r = get(db, actor, report_id, lock=True)
+    doc = (r.narrative or {}).get("doc")
+    if not doc:
+        raise Conflict("This report has no sections, so its wording cannot be regenerated. Generate a new report.")
+    if r.status != ReportStatus.DRAFT or r.submitted_at:
+        raise Conflict("Only unsent draft reports can be changed")
+    use_ai = use_ai and doc["template"] != "client"
+    result = report_ai.generate(r.metrics, use_ai=use_ai, cfg=ai_provider.active_config(db) if use_ai else None)
+    narrative = result.narrative.model_dump()
+    source = f"{result.provider} ({result.model})" if result.provider else None
+    doc = {**report_doc.rewrite(doc, r.metrics, narrative), "source": source}
+    r.narrative = {**narrative, "doc": doc}
+    r.ai_summary, r.ai_generated = narrative["summary"], result.status == "generated"
+    r.ai_status, r.ai_note = result.status, result.note
+    r.body = apply_lead_block(render_doc(r.metrics, doc, r.ai_status), _lead_input_for(r))
+    audit.record(db, actor_id=actor.id, action="report.edit", entity_type="daily_report", entity_id=r.id,
+                 after={"regenerated": result.status, "content": True}, ip=ip)
     db.commit()
     return r
 

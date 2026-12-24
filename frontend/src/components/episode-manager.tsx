@@ -1,7 +1,6 @@
 import { useState, useMemo, type FormEvent } from "react"
 import {
-  ChevronDown, ChevronRight, Clock, Eye, FileText, FileUp,
-  FolderOpen, Pencil, Plus, Sparkles, Trash2, UserPlus
+  Clock, FileUp, FolderOpen, Pencil, Plus, Search, Sparkles
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -9,18 +8,18 @@ import { AssignmentFormDialog } from "@/components/assignment-form"
 import { EmptyState, WorkStatusBadge } from "@/components/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card } from "@/components/ui/card"
 import {
   ConfirmDialog, Dialog, DialogContent, DialogDescription,
   DialogFooter, DialogHeader, DialogTitle
 } from "@/components/ui/dialog"
 import { Checkbox, Field, Input, NativeSelect, Textarea } from "@/components/ui/form-controls"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { EpisodeCard } from "@/components/episode-card"
 import { BreakdownPreview } from "@/components/script-breakdown"
 import { api, errorMessage } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { toImportScene, type BreakdownResult } from "@/lib/script-breakdown"
 import { formatDuration, titleCase } from "@/lib/format"
+import { driveLink as sceneDriveLink, viewScenes, type SceneSort, type SceneView } from "@/lib/scenes"
 import { useAction, useAssignments, useProjects } from "@/lib/queries"
 import { CHOTA_TENALI_EPISODE_1_SCRIPT } from "@/lib/chota-tenali-sample"
 import type { Episode, Project, ProjectDetail, Scene, WorkStatus } from "@/lib/types"
@@ -54,6 +53,12 @@ export function EpisodeManager({ project }: { project: ProjectDetail }) {
     }
     return map
   }, [assignments.data])
+  const [view, setView] = useState<SceneView>({ query: "", status: "all", sort: "number" })
+  const narrowed = view.query.trim() !== "" || view.status !== "all"
+  // While searching or filtering, episodes without a match are left out.
+  const shown = project.episodes
+    .map((episode) => ({ episode, scenes: viewScenes(episode.scenes, view, artistsByScene) }))
+    .filter((x) => !narrowed || x.scenes.length > 0)
 
   const del = useAction(() => api.del(`/${deleting!.kind === "episode" ? "episodes" : "scenes"}/${deleting!.id}`), {
     success: "Deleted", invalidate: INVALIDATE, onSuccess: () => setDeleting(null),
@@ -63,8 +68,8 @@ export function EpisodeManager({ project }: { project: ProjectDetail }) {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold">Episodes &amp; Scene Breakdown</h2>
-          <p className="text-xs text-muted-foreground">Manage episode screenplays, 22-minute runtime targets, and Google Drive links.</p>
+          <h2 className="text-base font-semibold">Episodes &amp; Scene Breakdown</h2>
+          <p className="text-xs text-muted-foreground">Screenplays, runtime and Google Drive links, episode by episode.</p>
         </div>
         {manage && (
           <div className="flex items-center gap-2">
@@ -75,6 +80,30 @@ export function EpisodeManager({ project }: { project: ProjectDetail }) {
           </div>
         )}
       </div>
+
+      {project.episodes.length > 0 && (
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground" />
+            <Input type="search" aria-label="Search scenes" placeholder="Search scene, cast or artist" className="pl-9"
+              value={view.query} onChange={(e) => setView({ ...view, query: e.target.value })} />
+          </div>
+          <div className="flex gap-2">
+            <NativeSelect aria-label="Filter by status" value={view.status}
+              onChange={(e) => setView({ ...view, status: e.target.value as SceneView["status"] })}>
+              <option value="all">All statuses</option>
+              {WORK.map((w) => <option key={w} value={w}>{titleCase(w)}</option>)}
+            </NativeSelect>
+            <NativeSelect aria-label="Sort scenes" value={view.sort}
+              onChange={(e) => setView({ ...view, sort: e.target.value as SceneSort })}>
+              <option value="number">Scene order</option>
+              <option value="title">Title A–Z</option>
+              <option value="duration">Longest first</option>
+              <option value="status">By status</option>
+            </NativeSelect>
+          </div>
+        </div>
+      )}
 
       {project.episodes.length === 0 ? (
         <EmptyState
@@ -91,267 +120,33 @@ export function EpisodeManager({ project }: { project: ProjectDetail }) {
             </div>
           )}
         />
-      ) : project.episodes.map((ep) => {
-        const totalSec = ep.scenes.reduce((acc, s) => acc + (s.duration_sec || 0), 0)
-        const approvedSec = ep.scenes
-          .filter((s) => s.status === "approved" || s.status === "completed")
-          .reduce((acc, s) => acc + (s.duration_sec || 0), 0)
-        const approvedPct = totalSec > 0 ? Math.round((approvedSec / totalSec) * 100) : 0
-        const approvedCount = ep.scenes.filter((s) => s.status === "approved" || s.status === "completed").length
-        const inProgressCount = ep.scenes.filter((s) => s.status === "in_progress" || s.status === "in_review").length
-        const sceneIds = ep.scenes.map((s) => s.id)
-        const pickedHere = sceneIds.filter((id) => picked.includes(id))
-
-        return (
-          <Card key={ep.id} className="overflow-hidden">
-            <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
-              <button
-                type="button"
-                className="flex flex-1 items-center gap-2 text-left cursor-pointer"
-                onClick={() => setOpen({ ...open, [ep.id]: !open[ep.id] })}
-                aria-expanded={!!open[ep.id]}
-              >
-                {open[ep.id] ? <ChevronDown className="size-4 text-muted-foreground" /> : <ChevronRight className="size-4 text-muted-foreground" />}
-                <span className="font-mono text-xs font-semibold text-primary">EP{String(ep.episode_number).padStart(2, "0")}</span>
-                <span className="font-medium text-foreground">{ep.title}</span>
-                <span className="text-xs text-muted-foreground">· {ep.scenes.length} scene{ep.scenes.length === 1 ? "" : "s"}</span>
-                {totalSec > 0 && (
-                  <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-primary">
-                    {formatDuration(totalSec)}
-                  </span>
-                )}
-              </button>
-              <WorkStatusBadge status={ep.status} />
-              {manage && (
-                <div className="flex items-center gap-1">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-8 gap-1.5 text-xs"
-                    onClick={() => setImportFor(ep)}
-                  >
-                    <FileText className="size-3.5 text-primary" />Import Screenplay
-                  </Button>
-                  <Button variant="ghost" size="icon" className="size-8" onClick={() => setEpisodeDialog({ episode: ep })} aria-label={`Edit episode ${ep.episode_number}`}>
-                    <Pencil className="size-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-8 text-muted-foreground hover:text-destructive"
-                    aria-label={`Delete episode ${ep.episode_number}`}
-                    onClick={() => setDeleting({ kind: "episode", id: ep.id, label: `EP${ep.episode_number} ${ep.title}` })}
-                  >
-                    <Trash2 className="size-3.5" />
-                  </Button>
-                </div>
-              )}
-            </div>
-
-            {/* 22-Minute Runtime Progress Tracker */}
-            {ep.scenes.length > 0 && (
-              <div className="border-t bg-muted/20 px-3 py-2 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Clock className="size-3.5 text-primary" />
-                    <span className="font-medium text-foreground">Runtime Tracker:</span>
-                    <span className="font-mono font-bold text-success">{formatDuration(approvedSec)}</span>
-                    <span className="text-muted-foreground">/ {formatDuration(totalSec || 1320)} approved ({approvedPct}%)</span>
-                  </div>
-                  <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                    <span className="text-success font-medium">{approvedCount} approved</span>
-                    <span>·</span>
-                    <span className="text-primary font-medium">{inProgressCount} in progress</span>
-                    <span>·</span>
-                    <span>{ep.scenes.length - approvedCount - inProgressCount} pending</span>
-                  </div>
-                </div>
-                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                  <div
-                    className="h-full bg-gradient-to-r from-primary to-success transition-all duration-300"
-                    style={{ width: `${Math.min(100, approvedPct)}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {open[ep.id] && (
-              <div className="border-t px-2 pb-2">
-                {ep.description && <p className="px-3 pt-3 text-xs text-muted-foreground">{ep.description}</p>}
-                {canAssign && ep.scenes.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-3">
-                    <span className="text-xs text-muted-foreground">Tick scenes to give them to artists.</span>
-                    <Button size="sm" disabled={pickedHere.length === 0} onClick={() => setAssigning({ episodeId: ep.id, sceneIds: pickedHere })}>
-                      <UserPlus className="size-3.5" />
-                      {pickedHere.length === 0 ? "Assign scenes" : `Assign ${pickedHere.length} scene${pickedHere.length === 1 ? "" : "s"}`}
-                    </Button>
-                  </div>
-                )}
-                {ep.scenes.length > 0 ? (
-                  <Table className="mt-2">
-                    <TableHeader>
-                      <TableRow>
-                        {canAssign && (
-                          <TableHead className="w-8">
-                            <Checkbox
-                              aria-label={`Select all scenes of episode ${ep.episode_number}`}
-                              checked={pickedHere.length === sceneIds.length}
-                              onCheckedChange={(c) => setPicked([...picked.filter((id) => !sceneIds.includes(id)), ...(c ? sceneIds : [])])}
-                            />
-                          </TableHead>
-                        )}
-                        <TableHead className="w-16">Scene</TableHead>
-                        <TableHead>Title &amp; Setting</TableHead>
-                        <TableHead className="w-24">Duration</TableHead>
-                        <TableHead className="hidden xl:table-cell">Cast</TableHead>
-                        {manage && <TableHead>Assigned to</TableHead>}
-                        <TableHead className="hidden w-28 xl:table-cell">Drive Link</TableHead>
-                        <TableHead className="w-24">Status</TableHead>
-                        <TableHead className="w-24 text-right">Actions</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {ep.scenes.map((s) => {
-                        const driveLink = s.reference_links?.find((l) =>
-                          l.url?.includes("drive.google.com") || l.label?.toLowerCase().includes("drive")
-                        )?.url || s.reference_links?.[0]?.url
-
-                        return (
-                          <TableRow key={s.id} className="hover:bg-muted/40 transition-colors">
-                            {canAssign && (
-                              <TableCell>
-                                <Checkbox
-                                  aria-label={`Select ${s.label}`}
-                                  checked={picked.includes(s.id)}
-                                  onCheckedChange={(c) => setPicked(c ? [...picked, s.id] : picked.filter((id) => id !== s.id))}
-                                />
-                              </TableCell>
-                            )}
-                            <TableCell className="font-mono text-xs font-semibold text-primary">{s.label}</TableCell>
-                            <TableCell>
-                              <button
-                                type="button"
-                                className="text-left font-medium hover:underline text-foreground cursor-pointer"
-                                onClick={() => setReaderScene({ episode: ep, scene: s })}
-                              >
-                                {s.title ?? "—"}
-                              </button>
-                              {s.description && (
-                                <p className="mt-0.5 line-clamp-1 text-[11px] text-muted-foreground">
-                                  {s.description}
-                                </p>
-                              )}
-                            </TableCell>
-                            <TableCell className="font-mono text-xs">
-                              {s.duration_sec != null ? (
-                                <span className="inline-flex items-center gap-1 text-muted-foreground">
-                                  <Clock className="size-3 text-primary" />
-                                  {formatDuration(s.duration_sec)}
-                                </span>
-                              ) : "—"}
-                            </TableCell>
-                            <TableCell className="hidden xl:table-cell">
-                              {s.characters && s.characters.length > 0 ? (
-                                <div className="flex flex-wrap gap-1">
-                                  {s.characters.slice(0, 3).map((c) => (
-                                    <span key={c} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                                      {c}
-                                    </span>
-                                  ))}
-                                  {s.characters.length > 3 && (
-                                    <span className="text-[10px] text-muted-foreground">+{s.characters.length - 3}</span>
-                                  )}
-                                </div>
-                              ) : <span className="text-xs text-muted-foreground">—</span>}
-                            </TableCell>
-                            {manage && (
-                              <TableCell className="text-xs">
-                                {artistsByScene.get(s.id)?.size
-                                  ? [...artistsByScene.get(s.id)!].join(", ")
-                                  : <span className="text-muted-foreground">
-                                      {assignments.data ? "Nobody yet" : assignments.error ? "Couldn't load" : "Loading…"}
-                                    </span>}
-                              </TableCell>
-                            )}
-                            <TableCell className="hidden xl:table-cell">
-                              {driveLink ? (
-                                <a
-                                  href={driveLink}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 rounded bg-blue-500/10 px-2 py-0.5 text-xs font-medium text-blue-400 hover:bg-blue-500/20 hover:underline"
-                                  title={driveLink}
-                                >
-                                  <FolderOpen className="size-3" />Drive ↗
-                                </a>
-                              ) : (
-                                <span className="text-xs text-muted-foreground">—</span>
-                              )}
-                            </TableCell>
-                            <TableCell><WorkStatusBadge status={s.status} /></TableCell>
-                            <TableCell className="text-right">
-                              <div className="flex items-center justify-end gap-1">
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="size-7"
-                                  title="View Screenplay"
-                                  onClick={() => setReaderScene({ episode: ep, scene: s })}
-                                >
-                                  <Eye className="size-3.5" />
-                                </Button>
-                                {manage && (
-                                  <>
-                                    <Button
-                                      variant="ghost"
-                                      size="icon"
-                                      className="size-7"
-                                      title="Edit Scene"
-                                      onClick={() => setSceneDialog({ episode: ep, scene: s })}
-                                    >
-                                      <Pencil className="size-3.5" />
-                                    </Button>
-                                    <Button
-                                      variant="ghost"
-                                      size="icon"
-                                      className="size-7 text-muted-foreground hover:text-destructive"
-                                      title="Delete Scene"
-                                      onClick={() => setDeleting({ kind: "scene", id: s.id, label: `${s.label} of EP${ep.episode_number}` })}
-                                    >
-                                      <Trash2 className="size-3.5" />
-                                    </Button>
-                                  </>
-                                )}
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        )
-                      })}
-                    </TableBody>
-                  </Table>
-                ) : (
-                  <div className="py-6 text-center text-xs text-muted-foreground">
-                    No scenes in this episode yet. Import a shooting script or add scenes manually.
-                  </div>
-                )}
-                {manage && (
-                  <div className="flex flex-wrap items-center gap-2 px-2 pt-3">
-                    <Button variant="outline" size="sm" onClick={() => setImportFor(ep)}>
-                      <FileText className="size-3.5" />Import Screenplay…
-                    </Button>
-                    <Button variant="outline" size="sm" onClick={() => setSceneDialog({ episode: ep })}>
-                      <Plus className="size-3.5" />Add scene
-                    </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setBulkFor(ep)}>
-                      Add multiple…
-                    </Button>
-                  </div>
-                )}
-              </div>
-            )}
-          </Card>
-        )
-      })}
+      ) : (
+        <>
+          {shown.map(({ episode: ep, scenes }) => (
+            <EpisodeCard
+              key={ep.id} episode={ep} visible={scenes}
+              open={open[ep.id] ?? (narrowed && scenes.length > 0)}
+              onToggle={() => setOpen({ ...open, [ep.id]: !(open[ep.id] ?? (narrowed && scenes.length > 0)) })}
+              manage={manage} canAssign={canAssign} picked={picked} onPick={setPicked}
+              onAssign={(sceneIds) => setAssigning({ episodeId: ep.id, sceneIds })}
+              people={artistsByScene}
+              peopleStatus={assignments.data ? "Nobody yet" : assignments.error ? "Couldn't load" : "Loading…"}
+              onEdit={() => setEpisodeDialog({ episode: ep })}
+              onDelete={() => setDeleting({ kind: "episode", id: ep.id, label: `EP${ep.episode_number} ${ep.title}` })}
+              onImport={() => setImportFor(ep)}
+              onAddScene={() => setSceneDialog({ episode: ep })}
+              onBulk={() => setBulkFor(ep)}
+              onView={(scene) => setReaderScene({ episode: ep, scene })}
+              onEditScene={(scene) => setSceneDialog({ episode: ep, scene })}
+              onDeleteScene={(scene) => setDeleting({ kind: "scene", id: scene.id, label: `${scene.label} of EP${ep.episode_number}` })}
+            />
+          ))}
+          {shown.length === 0 && (
+            <EmptyState title="No matching scenes" description="Try another word or status."
+              action={<Button size="sm" variant="outline" onClick={() => setView({ ...view, query: "", status: "all" })}>Clear search and filter</Button>} />
+          )}
+        </>
+      )}
 
       {assigning && (
         <AssignmentFormDialog
@@ -982,9 +777,7 @@ function ScreenplayReaderModal({
   onClose: () => void
   onEdit: () => void
 }) {
-  const driveLink = scene.reference_links?.find((l) =>
-    l.url?.includes("drive.google.com") || l.label?.toLowerCase().includes("drive")
-  )?.url || scene.reference_links?.[0]?.url
+  const driveLink = sceneDriveLink(scene)
 
   // Parse lines for rich script formatting:
   // Detect [AI / CONTINUITY] or Camera/Audio cues, Dialogues vs Action

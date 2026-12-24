@@ -113,6 +113,12 @@ export const api = {
     form.append("file", file)
     return parse<T>(await send("POST", path, form), path)
   },
+  /** authenticated binary read (private images) */
+  blob: async (path: string, query?: Query): Promise<Blob> => {
+    const res = await send("GET", path, undefined, false, query)
+    if (!res.ok) await parse(res, path)
+    return res.blob()
+  },
   /** authenticated download -> browser save dialog */
   download: async (path: string, filename: string): Promise<void> => {
     const res = await send("GET", path)

@@ -8,9 +8,10 @@ import { Button } from "@/components/ui/button"
 import { ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { SceneStateChip, SceneStateLegend } from "@/components/submission-view"
 import { Field, NativeSelect, Textarea } from "@/components/ui/form-controls"
+import { BannerArt } from "@/components/project-banner"
 import { api } from "@/lib/api"
 import { formatDate, formatDateTime, relativeDeadline } from "@/lib/format"
-import { WORK_KEYS, useAction, useUsers } from "@/lib/queries"
+import { useProject, WORK_KEYS, useAction, useUsers } from "@/lib/queries"
 import type { Assignee, Assignment } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -59,6 +60,8 @@ export function AssignmentDetailDialog({ assignment: a, onClose, canManage, view
               {!done && dl.overdue && <span className="text-xs text-destructive">{dl.text}</span>}
             </DialogDescription>
           </DialogHeader>
+
+          <ProjectBannerStrip projectId={a.project_id} />
 
           <div className="grid gap-4 rounded-md border bg-background/40 p-4 sm:grid-cols-4">
             <Meta label="Project">{a.project_title}</Meta>
@@ -218,4 +221,10 @@ function ReassignDialog({ assignment: a, from, onClose }: { assignment: Assignme
       </DialogContent>
     </Dialog>
   )
+}
+
+/** The project's banner, for everyone who can see the project. Nothing is shown without one. */
+function ProjectBannerStrip({ projectId }: { projectId: number }) {
+  const version = useProject(projectId).data?.banner_version
+  return version ? <BannerArt projectId={projectId} version={version} className="aspect-[4/1] rounded-md" /> : null
 }
