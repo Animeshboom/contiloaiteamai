@@ -11,7 +11,7 @@ Target: a functional prototype at **zero hosting cost**, deployed from GitHub. S
           ▼                ▼                              ▼
   GitHub Actions CI   Cloudflare Pages build        Render (waits for CI ✔)
   (tests, migrations,  npm test && npm run build     docker build ./Dockerfile
-   docker build)       VITE_API_BASE_URL=<API_URL>   alembic upgrade head → uvicorn
+   docker build)       VITE_API_BASE_URL=<API_URL>   uvicorn (no migrations)
                            │                              │
                            ▼                              ▼
  Browser ──HTTPS──▶ https://<project>.pages.dev     https://<service>.onrender.com
@@ -53,7 +53,7 @@ Why direct and not pooled: Alembic DDL and the long-lived SQLAlchemy pool are be
 | Health check | `/api/health` (checks the DB with `SELECT 1`) |
 | Auto-deploy | `autoDeployTrigger: checksPass`: deploys only after GitHub CI passes |
 | Build filter | Only `backend/**`, `mcp_servers/**`, `Dockerfile`, `.dockerignore`, `render.yaml` (tests excluded) |
-| Start | Dockerfile entrypoint: write Gmail secrets (optional), `alembic upgrade head`, bootstrap accounts, `uvicorn --port $PORT` |
+| Start | Dockerfile entrypoint: write Gmail secrets (optional), bootstrap accounts (no migrations), `uvicorn --port $PORT` |
 
 | Env var | Value | Secret? |
 |---|---|---|
@@ -92,7 +92,7 @@ Why direct and not pooled: Alembic DDL and the long-lived SQLAlchemy pool are be
 
 ## Migration safety
 
-- Migrations run at container start: `alembic upgrade head` is idempotent and a no-op when already at head.
+- Migrations are **not** run at container start. Back up, then run `alembic upgrade head` yourself (see the guide).
 - CI applies all migrations to an empty Postgres and runs `alembic check`. A model change without a migration fails CI, so it never deploys.
 - Policy: migrations must be **additive** (new tables, nullable columns, or columns with server defaults). Never drop or rename in the same release that stops using a column. Never run `alembic downgrade` against production.
 - Before a risky migration: create a Neon branch or a restore point first (free, instant). See the guide.
@@ -101,7 +101,7 @@ Why direct and not pooled: Alembic DDL and the long-lived SQLAlchemy pool are be
 
 1. Branch `deploy/cloudflare-render-neon` → push → CI green → merge to `main` (needs your approval)
 2. Neon project and connection string (you)
-3. Render Blueprint and env vars (you); the API migrates and bootstraps on first start
+3. Render Blueprint and env vars (you); run `alembic upgrade head` yourself, then the API bootstraps on first start
 4. Verify `/api/health`, then login through the API (script)
 5. Cloudflare Pages project (you)
 6. Set `APP_BASE_URL` and `CORS_ORIGINS` on Render to the real Pages URL

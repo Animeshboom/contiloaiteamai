@@ -48,7 +48,10 @@ def build(db: Session, actor: User, ip: str | None) -> tuple[str, bytes]:
     leave = db.scalars(select(LeaveRequest).where(LeaveRequest.user_id.in_(pids or [-1])))
     assignments = list(db.scalars(scope.assignment_query(db, actor)))
     slot_ids = [x.id for a in assignments for x in a.assignees]
-    submissions = db.scalars(select(Submission).where(Submission.assignee_id.in_(slot_ids or [-1])))
+    wanted = select(Submission).where(Submission.assignee_id.in_(slot_ids or [-1]))
+    if ids is not None:  # a shared assignment can include people from other teams; same rule as /submissions
+        wanted = wanted.where(Submission.artist_id.in_(ids or {-1}))
+    submissions = db.scalars(wanted)
     reports = db.scalars(select(DailyReport) if admin else select(DailyReport).where(
         (DailyReport.created_by_id == actor.id) | DailyReport.team_id.in_(scope.lead_team_ids(db, actor) or {-1})))
 

@@ -189,6 +189,8 @@ export interface AppConfig {
   auth_provider: "local" | "supabase"
   /** Show check-in / check-out clock times (still recorded either way). Off by default. */
   show_checkin_times: boolean
+  /** Admins must use two-step login (always on the live site); when false they may turn it off. */
+  admin_mfa_required?: boolean
 }
 
 export interface AppNotification {
@@ -339,4 +341,13 @@ export interface ChatMessage {
 
 export interface ChatChannel {
   key: string; name: string; kind: ChatChannelKind; can_post: boolean; unread: number; last_message: ChatMessage | null
+}
+
+export interface TrustedDevice {
+  id: number
+  description: string
+  created_at: string
+  last_used_at: string | null
+  expires_at: string
+  current: boolean
 }

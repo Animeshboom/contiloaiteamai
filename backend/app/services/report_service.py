@@ -11,10 +11,10 @@ from sqlalchemy.orm import Session
 
 from app.core import approval
 from app.core.config import get_settings
-from app.core.errors import Conflict, NotFound, ValidationFailed
+from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from app.core.timeutils import studio_today, utcnow
 from app.models import (
-    AuthorizedRecipient, DailyReport, EmailLog, EmailStatus, ReportStatus, Role, RoleName, Team, User,
+    AuditLog, AuthorizedRecipient, DailyReport, EmailLog, EmailStatus, ReportStatus, Role, RoleName, Team, User,
 )
 from app.schemas.reports import ReportGenerate, ReportListItem, ReportOut, ReportUpdate
 from app.services import ai_provider, audit, email_service, notification_service, report_ai, report_metrics, scope
@@ -166,8 +166,12 @@ def _query(db: Session, user: User):
     return q.where(DailyReport.id == -1)
 
 
-def get(db: Session, user: User, report_id: int) -> DailyReport:
-    r = db.scalar(_query(db, user).where(DailyReport.id == report_id))
+def get(db: Session, user: User, report_id: int, *, lock: bool = False) -> DailyReport:
+    q = _query(db, user).where(DailyReport.id == report_id)
+    if lock:  # so a save cannot slip in while the report is being sent (PostgreSQL; a no-op on SQLite)
+        # populate_existing: a row this session already loaded must show what is in the database now
+        q = q.with_for_update(of=DailyReport).execution_options(populate_existing=True)
+    r = db.scalar(q)
     if not r:
         raise NotFound("Report not found")
     return r
@@ -206,6 +210,55 @@ def to_out(db: Session, r: DailyReport) -> ReportOut:
                      gmail_draft_id=r.gmail_draft_id, email_error=err)
 
 
+# ---------------- one report per team, per day ----------------
+
+def report_teams(db: Session, lead: User) -> list[int]:
+    """The lead's teams that have artists. With more than one, each team gets its own report."""
+    ids = scope.lead_team_ids(db, lead)
+    return sorted(db.scalars(select(User.team_id).join(Role).where(
+        Role.name == RoleName.ARTIST, User.is_active.is_(True), User.deleted_at.is_(None),
+        User.team_id.in_(ids or {-1})).distinct()))
+
+
+def report_scopes(db: Session, lead: User) -> list[int | None]:
+    """One entry per report this lead owes: a team id when they lead several teams, else [None]. A team with
+    no artists owes nothing, so it can never stand in for one that has."""
+    staffed = report_teams(db, lead)
+    if len(staffed) > 1 or (staffed and len(scope.lead_team_ids(db, lead)) > 1):
+        return staffed
+    return [None]
+
+
+def _is_partial(r: DailyReport) -> bool:
+    return any(k in (r.filters or {}) for k in ("project_id", "episode_id", "artist_id"))
+
+
+def lead_day_report(db: Session, lead: User, d: date, team_id: int | None = None) -> DailyReport | None:
+    """The report that stands for this lead's day (and team): one already sent, else the one the lead saved
+    last, else one they generated, else the automatic draft. Untouched project/artist extracts don't count."""
+    q = _query(db, lead).where(DailyReport.report_date == d)
+    if team_id:
+        q = q.where(DailyReport.team_id == team_id)
+    rows = list(db.scalars(q.order_by(DailyReport.id)))
+    sent = [r for r in rows if r.submitted_at and lead.id in (r.created_by_id, r.submitted_by_id)]
+    if sent:
+        return sent[-1]
+    # When the lead last changed the content. Choosing email recipients is not writing the report.
+    saved_at = {e.entity_id: e.created_at for e in db.scalars(select(AuditLog).where(
+        AuditLog.actor_id == lead.id, AuditLog.action == "report.edit", AuditLog.entity_type == "daily_report",
+        AuditLog.entity_id.in_([r.id for r in rows] or [-1])).order_by(AuditLog.id))
+        if (e.after or {}).get("content")}
+    candidates = [r for r in rows if not r.submitted_at
+                  and (r.id in saved_at or (r.created_by_id == lead.id and not _is_partial(r)))]
+
+    def rank(r: DailyReport):  # saved team report > saved extract > lead's own draft > automatic draft
+        if r.id in saved_at:
+            return 2, not _is_partial(r), saved_at[r.id], r.id
+        return 1, not r.auto_generated, r.id
+
+    return max(candidates, default=None, key=rank)
+
+
 # ---------------- generate ----------------
 
 def default_recipients(db: Session) -> list[str]:
@@ -217,15 +270,26 @@ def generate(db: Session, actor: User, data: ReportGenerate, ip: str | None, *, 
     d = data.report_date or studio_today()
     if d > studio_today():
         raise ValidationFailed("Reports cannot be generated for future dates")
-    team_id = data.team_id if scope.is_admin(actor) else None
+    team_id = data.team_id
+    own_team_id = team_id  # the team the report is filed under
+    if not scope.is_admin(actor):
+        led = scope.lead_team_ids(db, actor)
+        staffed = report_teams(db, actor)
+        if team_id and team_id not in led:
+            raise Forbidden("That is not your team")
+        if not team_id:
+            if len(staffed) > 1:
+                raise ValidationFailed("You lead more than one team. Choose which team this report is for.")
+            if len(led) > 1 and staffed:
+                team_id = staffed[0]
+        own_team_id = team_id or (next(iter(led)) if len(led) == 1 else None)
     metrics = report_metrics.compute(db, actor, d, project_id=data.project_id, episode_id=data.episode_id,
                                      artist_id=data.artist_id, team_id=team_id)
     result = report_ai.generate(metrics, use_ai=data.use_ai,
                                 cfg=ai_provider.active_config(db) if data.use_ai else None)
     narrative = result.narrative.model_dump()
-    lead_teams = scope.lead_team_ids(db, actor)
     r = DailyReport(
-        report_date=d, team_id=team_id or (actor.team_id if actor.team_id in lead_teams else None),
+        report_date=d, team_id=own_team_id,
         filters={k: v for k, v in data.model_dump(exclude={"use_ai", "report_date"}).items() if v},
         metrics=metrics, narrative=narrative, ai_summary=narrative["summary"],
         ai_generated=result.status == "generated", ai_status=result.status, ai_note=result.note,
@@ -248,7 +312,7 @@ def generate(db: Session, actor: User, data: ReportGenerate, ip: str | None, *, 
 
 def submit_to_admin(db: Session, actor: User, report_id: int, issues: str | None, ip: str | None) -> DailyReport:
     """The lead adds issues/remarks and sends the report to the admins (in the app; no email needed)."""
-    r = get(db, actor, report_id)
+    r = get(db, actor, report_id, lock=True)
     if r.submitted_at is not None:
         raise Conflict("This report was already sent to the admin")
     r.issues = (issues or "").strip() or None
@@ -275,10 +339,15 @@ def comment(db: Session, actor: User, report_id: int, text: str, ip: str | None)
     r.admin_commented_at, r.admin_commented_by_id = utcnow(), actor.id
     audit.record(db, actor_id=actor.id, action="report.comment", entity_type="daily_report", entity_id=r.id,
                  after={"comment": r.admin_comment}, ip=ip)
-    notification_service.notify(
-        db, user_id=r.created_by_id, event_type="report_comment", title=f"Admin replied on {r.report_date:%d %b}",
-        message=r.admin_comment[:200], link=f"/lead/reports/{r.id}", entity_type="daily_report", entity_id=r.id,
-        dedupe_key=f"report:{r.id}:comment:{int(r.admin_commented_at.timestamp())}")
+    # Tell whoever made the report and the lead of its team: an admin may have made it themselves.
+    told = {r.created_by_id}
+    if r.team_id:
+        told.add(db.scalar(select(Team.lead_id).where(Team.id == r.team_id)))
+    for user_id in told - {None, actor.id}:
+        notification_service.notify(
+            db, user_id=user_id, event_type="report_comment", title=f"Admin replied on {r.report_date:%d %b}",
+            message=r.admin_comment[:200], link=f"/lead/reports/{r.id}", entity_type="daily_report", entity_id=r.id,
+            dedupe_key=f"report:{r.id}:comment:{int(r.admin_commented_at.timestamp())}:{user_id}")
     db.commit()
     db.refresh(r)
     return r
@@ -290,13 +359,18 @@ def team_status(db: Session, report_date: date) -> list[dict]:
         Role.name == RoleName.TEAM_LEAD, User.is_active.is_(True), User.deleted_at.is_(None)).order_by(User.full_name))
     out = []
     for lead in leads:
-        teams = sorted(t.name for t in db.scalars(select(Team).where(Team.lead_id == lead.id, Team.deleted_at.is_(None))))
-        r = db.scalar(select(DailyReport).where(DailyReport.report_date == report_date,
-                                                DailyReport.created_by_id == lead.id)
-                      .order_by(DailyReport.submitted_at.is_(None), DailyReport.id.desc()).limit(1))
-        out.append({"lead_id": lead.id, "lead": lead.full_name, "teams": teams,
-                    "report_id": r.id if r else None, "submitted_at": r.submitted_at if r else None,
-                    "issues": r.issues if r else None})
+        led = list(db.scalars(select(Team).where(Team.lead_id == lead.id, Team.deleted_at.is_(None))))
+        for team_id in report_scopes(db, lead):  # a lead with several teams: one row per team
+            q = select(DailyReport).where(
+                DailyReport.report_date == report_date,
+                (DailyReport.created_by_id == lead.id) | (DailyReport.submitted_by_id == lead.id))
+            if team_id:
+                q = q.where(DailyReport.team_id == team_id)
+            r = db.scalar(q.order_by(DailyReport.submitted_at.is_(None), DailyReport.id.desc()).limit(1))
+            teams = [db.get(Team, team_id).name] if team_id else sorted(t.name for t in led)
+            out.append({"lead_id": lead.id, "lead": lead.full_name, "team_id": team_id, "teams": teams,
+                        "report_id": r.id if r else None, "submitted_at": r.submitted_at if r else None,
+                        "issues": r.issues if r else None})
     return out
 
 
@@ -314,9 +388,15 @@ def _authorized(db: Session, emails: list[str]) -> list[str]:
 
 
 def update(db: Session, actor: User, report_id: int, data: ReportUpdate, ip: str | None) -> DailyReport:
-    r = get(db, actor, report_id)
+    r = get(db, actor, report_id, lock=True)
     if r.status != ReportStatus.DRAFT:
         raise Conflict("Only draft reports can be edited. Revoke the approval first.")
+    content = ((data.subject is not None and data.subject.strip() != r.subject)
+               or (data.body is not None and data.body != r.body) or data.lead_input is not None)
+    # What the admin was sent stays as it was. Email recipients may still be chosen.
+    if r.submitted_at and content:
+        raise Conflict("This report was already sent to the admin and cannot be changed. "
+                       "To correct it, generate a new report and send that.")
     before = {"subject": r.subject, "body_len": len(r.body), "recipients": r.recipients}
     if data.subject is not None:
         r.subject = data.subject.strip()
@@ -325,8 +405,6 @@ def update(db: Session, actor: User, report_id: int, data: ReportUpdate, ip: str
     if data.recipients is not None:
         r.recipients = _authorized(db, [str(e) for e in data.recipients])
     if data.lead_input is not None:
-        if r.submitted_at:
-            raise Conflict("This report was already sent to the admin; its notes can no longer change.")
         li = data.lead_input.model_dump(mode="json")
         known = {a["name"] for a in r.metrics.get("artists", [])}
         li["artist_remarks"] = {k: v.strip()[:500] for k, v in li["artist_remarks"].items() if k in known and v.strip()}
@@ -334,7 +412,7 @@ def update(db: Session, actor: User, report_id: int, data: ReportUpdate, ip: str
         r.body = apply_lead_block(r.body, li)
     audit.record(db, actor_id=actor.id, action="report.edit", entity_type="daily_report", entity_id=r.id,
                  before=before, after={"subject": r.subject, "body_len": len(r.body), "recipients": r.recipients,
-                                       "lead_notes": data.lead_input is not None}, ip=ip)
+                                       "lead_notes": data.lead_input is not None, "content": content}, ip=ip)
     db.commit()
     return r
 

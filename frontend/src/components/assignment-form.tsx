@@ -13,17 +13,19 @@ import { cn } from "@/lib/utils"
 const PRIORITIES: Priority[] = ["low", "medium", "high", "urgent"]
 
 /** Create (no `assignment`) or edit an assignment. */
-export function AssignmentFormDialog({ open, onOpenChange, assignment, onSaved }: {
+export function AssignmentFormDialog({ open, onOpenChange, assignment, initial, onSaved }: {
   open: boolean; onOpenChange: (o: boolean) => void; assignment?: Assignment; onSaved?: (a: Assignment) => void
+  /** Pre-filled choices for a new assignment, e.g. scenes ticked on the Episodes page. */
+  initial?: { projectId: number; episodeId: number; sceneIds: number[] }
 }) {
   const editing = !!assignment
   const { config } = useAuth()
   const projects = useProjects()  // planning, active and on-hold projects can all receive work
   const artists = useUsers({ role: "artist" })
 
-  const [projectId, setProjectId] = useState<number | undefined>(assignment?.project_id)
-  const [episodeId, setEpisodeId] = useState<number | undefined>(assignment?.episode_id ?? undefined)
-  const [sceneIds, setSceneIds] = useState<number[]>(assignment?.scenes.map((s) => s.id) ?? [])
+  const [projectId, setProjectId] = useState<number | undefined>(assignment?.project_id ?? initial?.projectId)
+  const [episodeId, setEpisodeId] = useState<number | undefined>(assignment?.episode_id ?? initial?.episodeId)
+  const [sceneIds, setSceneIds] = useState<number[]>(assignment?.scenes.map((s) => s.id) ?? initial?.sceneIds ?? [])
   const [artistIds, setArtistIds] = useState<number[]>(assignment?.assignees.map((x) => x.user_id) ?? [])
   const [title, setTitle] = useState(assignment?.title ?? "")
   const [description, setDescription] = useState(assignment?.description ?? "")
@@ -50,7 +52,7 @@ export function AssignmentFormDialog({ open, onOpenChange, assignment, onSaved }
       title: title.trim() || null, description: description || null, expected_deliverables: deliverables || null,
       priority, deadline: deadline ? studioLocalToIso(deadline) : null,
     }),
-    { success: "Assignment created", invalidate: [["assignments"], ["dashboard"], ["projects"]], onSuccess: (a) => { onSaved?.(a); onOpenChange(false) } },
+    { success: "Assignment created", invalidate: [["assignments"], ["dashboard"], ["projects"], ["project"]], onSuccess: (a) => { onSaved?.(a); onOpenChange(false) } },
   )
 
   const original = useMemo(() => new Set(assignment?.assignees.map((x) => x.user_id) ?? []), [assignment])

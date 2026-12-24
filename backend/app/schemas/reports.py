@@ -10,7 +10,7 @@ class ReportGenerate(BaseModel):
     project_id: int | None = None
     episode_id: int | None = None
     artist_id: int | None = None
-    team_id: int | None = None  # admin only
+    team_id: int | None = None  # admin: any team; lead: one of theirs (required with several)
     use_ai: bool = True
 
 

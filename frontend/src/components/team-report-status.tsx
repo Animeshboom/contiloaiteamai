@@ -38,7 +38,7 @@ export function TeamReportStatusCard({ day }: { day: string }) {
                 </>
               )
               return (
-                <li key={r.lead_id}>
+                <li key={`${r.lead_id}-${r.teams.join()}`}>
                   {r.report_id ? (
                     <Link to={`/admin/reports/${r.report_id}`} className="flex items-start justify-between gap-3 rounded-md px-2 py-2.5 hover:bg-accent">{inner}</Link>
                   ) : <div className="flex items-start justify-between gap-3 px-2 py-2.5">{inner}</div>}

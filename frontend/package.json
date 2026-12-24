@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:local": "tsc -b && vite build --mode localpreview --outDir dist-local",
+    "preview:local": "vite preview --outDir dist-local --port 4173 --strictPort",
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run"

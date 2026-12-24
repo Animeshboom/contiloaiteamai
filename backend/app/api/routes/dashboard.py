@@ -30,6 +30,7 @@ def config(_: User = Depends(get_any_user), db: Session = Depends(get_db)):
         "auth_provider": s.auth_provider,
         "low_attendance_pct": s.low_attendance_pct,
         "show_checkin_times": s.show_checkin_times,
+        "admin_mfa_required": s.admin_mfa_required,
     }
 
 

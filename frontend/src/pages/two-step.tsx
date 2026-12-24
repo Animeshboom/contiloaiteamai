@@ -5,11 +5,13 @@ import { LogOut, ShieldCheck } from "lucide-react"
 import QRCode from "qrcode"
 
 import { ErrorState, LoadingRows } from "@/components/common"
+import { RememberDeviceCheckbox } from "@/components/remember-device"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field, Input } from "@/components/ui/form-controls"
-import { api, errorMessage } from "@/lib/api"
+import { api, ApiError, errorMessage } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
+import { rememberThisDevice } from "@/lib/remember-device"
 import { supabaseConfirmEnroll, supabaseEnroll, supabaseHasAal2, supabaseHasFactor, supabaseVerifyCode } from "@/lib/mfa"
 import { usesSupabase } from "@/lib/supabase"
 import type { TokenResponse } from "@/lib/types"
@@ -19,19 +21,30 @@ const groupSecret = (s: string) => s.replace(/\s+/g, "").match(/.{1,4}/g)?.join(
 
 type Setup =
   | { kind: "done" }
-  | { kind: "verify" }  // Supabase: factor exists, this session just needs the code
+  | { kind: "verify" }  // two-step is set up; this session just needs the code
   | { kind: "enroll"; qr: string; secret: string; factorId?: string }
+
+/** May this session use the admin pages already (code entered, or a trusted device)? */
+async function sessionPasses(): Promise<boolean> {
+  try {
+    await api.get("/auth/trusted-devices")
+    return true
+  } catch (e) {
+    if (e instanceof ApiError && e.code === "mfa_required") return false
+    throw e
+  }
+}
 
 /** Start (or continue) two-step setup. POSTs to the API in local mode, so it must not refetch on its own:
  * every /auth/mfa/setup call makes a new secret and the QR code already scanned would stop matching. */
 async function loadSetup(mfaEnabled: boolean): Promise<Setup> {
   if (usesSupabase) {
     if (await supabaseHasAal2()) return { kind: "done" }
-    if (await supabaseHasFactor()) return { kind: "verify" }
+    if (await supabaseHasFactor()) return (await sessionPasses()) ? { kind: "done" } : { kind: "verify" }
     const e = await supabaseEnroll()
     return { kind: "enroll", qr: e.qrCode, secret: e.secret, factorId: e.factorId }
   }
-  if (mfaEnabled) return { kind: "done" }
+  if (mfaEnabled) return (await sessionPasses()) ? { kind: "done" } : { kind: "verify" }
   const res = await api.post<{ secret: string; otpauth_uri: string }>("/auth/mfa/setup")
   const svg = await QRCode.toString(res.otpauth_uri, { type: "svg", margin: 1, width: 200 })
   return { kind: "enroll", qr: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, secret: res.secret }
@@ -41,6 +54,7 @@ export default function TwoStepPage() {
   const { user, logout, setToken, refreshUser } = useAuth()
   const navigate = useNavigate()
   const [code, setCode] = useState("")
+  const [remember, setRemember] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const setup = useQuery({
@@ -62,7 +76,7 @@ export default function TwoStepPage() {
     try {
       let token: string
       if (!usesSupabase) {
-        const res = await api.post<TokenResponse>("/auth/mfa/enable", { code: code.trim() })
+        const res = await api.post<TokenResponse>(state.kind === "verify" ? "/auth/mfa/verify" : "/auth/mfa/enable", { code: code.trim() })
         if (!res.access_token) throw new Error("Setup failed. Try again.")
         token = res.access_token
       } else if (state.kind === "enroll" && state.factorId) {
@@ -71,6 +85,7 @@ export default function TwoStepPage() {
         token = await supabaseVerifyCode(code.trim())
       }
       setToken(token)  // the new token counts as two-step; older password-only sessions end
+      if (remember) await rememberThisDevice()
       await refreshUser()
       navigate("/admin", { replace: true })
     } catch (err) {
@@ -121,6 +136,7 @@ export default function TwoStepPage() {
                   className="font-mono text-lg tracking-[0.4em]" placeholder="123456" value={code}
                   onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />
               </Field>
+              <RememberDeviceCheckbox checked={remember} onChange={setRemember} />
               {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
               <Button type="submit" className="w-full" loading={busy} disabled={code.length !== 6}>
                 {state.kind === "verify" ? "Verify" : "Turn on two-step login"}

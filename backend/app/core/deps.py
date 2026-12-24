@@ -3,6 +3,7 @@
 Authorization is always evaluated against the database record, never the JWT's
 role claim, so role changes and deactivations take effect immediately.
 """
+import time
 from collections.abc import Callable
 
 import jwt
@@ -16,7 +17,9 @@ from app.core.database import get_db
 from app.core.errors import Forbidden, Unauthorized
 from app.core.security import decode_access_token
 from app.models import RoleName, User
-from app.services import identity
+from app.services import identity, trusted_devices
+
+FRESH_CODE_MINUTES = 15  # sensitive admin work needs a code entered this recently
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -47,6 +50,8 @@ def _user_from_token(token: str, db: Session) -> User:
         if user is None:
             raise Unauthorized("No StudioTrack account is linked to this sign-in. Ask your administrator.")
         aal = claims.get("aal", "aal1")
+        methods = {a.get("method"): a.get("timestamp", 0) for a in claims.get("amr") or [] if isinstance(a, dict)}
+        password_sign_in, mfa_at = "password" in methods, methods.get("totp")
         if user.role_name == RoleName.ARTIST and user.is_active:
             claim_artist_session(db, user, claims)  # a newer sign-in always takes over
             if claims.get("session_id") and claims.get("session_id") != user.active_session_id:
@@ -61,9 +66,11 @@ def _user_from_token(token: str, db: Session) -> User:
         if user is not None and payload.get("tv") != user.token_version:
             raise Unauthorized("Session has been revoked; please sign in again")
         aal = payload.get("aal", "aal1")
+        password_sign_in, mfa_at = True, payload.get("mfa_at")
     if not user or not user.is_active or user.deleted_at is not None:
         raise Unauthorized("Account is inactive")
-    user.token_aal = aal  # not a column: how this request's token was obtained
+    user.token_aal = aal  # not columns: how this request's token was obtained
+    user.token_mfa_at, user.token_password = mfa_at, password_sign_in
     return user
 
 
@@ -87,13 +94,38 @@ def get_user_claiming_session(
     return _user_from_token(creds.credentials, db)
 
 
-def get_current_user(user: User = Depends(get_any_user)) -> User:
-    """Every normal route. Admins must have signed in with their two-step code (ADMIN_MFA_REQUIRED);
-    only /auth/me, the two-step setup routes, notifications and /meta/config work without it."""
+def get_current_user(request: Request, user: User = Depends(get_any_user), db: Session = Depends(get_db)) -> User:
+    """Every normal route. Admins must have signed in with their two-step code, or with their password on a
+    device they trusted (ADMIN_MFA_REQUIRED); only /auth/me, the two-step setup and verification routes,
+    notifications and /meta/config work without either."""
     if (user.role_name == RoleName.ADMIN and get_settings().admin_mfa_required
-            and getattr(user, "token_aal", "aal1") != "aal2"):
+            and getattr(user, "token_aal", "aal1") != "aal2"
+            and not (getattr(user, "token_password", False)
+                     and trusted_devices.is_trusted(db, user, request.cookies.get(trusted_devices.COOKIE)))):
         raise Forbidden("Two-step login is required for the admin account", code="mfa_required")
     return user
+
+
+def code_is_fresh(user: User, minutes: int = FRESH_CODE_MINUTES) -> bool:
+    at = getattr(user, "token_mfa_at", None)
+    return getattr(user, "token_aal", "aal1") == "aal2" and bool(at) and time.time() - at <= minutes * 60
+
+
+def ensure_fresh_code(user: User) -> None:
+    """For sensitive admin work: a trusted device, or a code entered hours ago, is not enough.
+
+    Applies where two-step is required, and to any admin who has turned it on. If we can't find out whether
+    it is on, we ask."""
+    if (user.role_name == RoleName.ADMIN and not code_is_fresh(user)
+            and (get_settings().admin_mfa_required or not trusted_devices.certainly_has_no_authenticator(user))):
+        raise Forbidden("Enter your authenticator code to continue", code="step_up_required")
+
+
+def ensure_fresh_code_for_account(db: Session, actor: User, user_id: int, new_role: RoleName | None = None) -> None:
+    """Changing an admin account, or making someone an admin, is sensitive; other accounts are ordinary work."""
+    target = db.get(User, user_id)
+    if new_role == RoleName.ADMIN or (target is not None and target.role_name == RoleName.ADMIN):
+        ensure_fresh_code(actor)
 
 
 def require_roles(*roles: RoleName) -> Callable[..., User]:
@@ -106,6 +138,11 @@ def require_roles(*roles: RoleName) -> Callable[..., User]:
 
 
 require_admin = require_roles(RoleName.ADMIN)
+
+
+def require_fresh_admin(user: User = Depends(require_admin)) -> User:
+    ensure_fresh_code(user)
+    return user
 
 
 def require_admin_any_aal(user: User = Depends(get_any_user)) -> User:

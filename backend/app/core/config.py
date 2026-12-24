@@ -1,10 +1,104 @@
 """Application settings, loaded from environment variables / .env file."""
+import os
+import re
 from datetime import date
 from functools import lru_cache
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+
+
+ENVIRONMENTS = ("development", "test", "production")
+
+# Addresses anybody can create on shared hosting. A CORS pattern that matches one of these trusts strangers.
+_STRANGER_ORIGINS = tuple(f"https://unrelated-probe-7f3a.{host}"
+                          for host in ("vercel.app", "pages.dev", "onrender.com", "example.com"))
+
+
+# "db" is the database service name in docker-compose.yml.
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "db"}
+
+
+def database_ambiguity(url: str) -> str | None:
+    """Why a PostgreSQL configuration does not say for certain which server it means."""
+    if not url.startswith("postgres"):
+        return None
+    try:
+        parsed = make_url(url)
+    except Exception:  # noqa: BLE001
+        return "DATABASE_URL is not a valid database URL"
+    if {"service", "servicefile"} & set(parsed.query) or os.environ.get("PGSERVICE") or os.environ.get("PGSERVICEFILE"):
+        return "DATABASE_URL takes its settings from a PostgreSQL service file (?service= or PGSERVICE)"
+    if "hostaddr" in parsed.query or os.environ.get("PGHOSTADDR"):
+        return "the database host is overridden by hostaddr or PGHOSTADDR"
+    if not parsed.host and not parsed.query.get("host"):
+        return "DATABASE_URL names no host, so PGHOST or a default would decide the server"
+    return None
+
+
+def is_local_url(url: str | None) -> bool:
+    """True when the address names this computer (or a SQLite file). This is a statement about the address
+    only: a tunnel listening on localhost looks exactly the same."""
+    if not url or url.startswith("sqlite"):
+        return True
+    if database_ambiguity(url):
+        return False
+    try:
+        parsed = make_url(url)  # the same parser that opens the connection
+    except Exception:  # noqa: BLE001
+        return False
+    extra = parsed.query.get("host") or ()
+    hosts = [parsed.host, *([extra] if isinstance(extra, str) else extra)]  # ?host= overrides
+    hosts = [h for h in hosts if h]
+    return bool(hosts) and all(h in _LOCAL_HOSTS or h.startswith("/") for h in hosts)
+
+
+# ---- PostgreSQL is used only in a context that was declared on purpose ----
+# A localhost address can be a tunnel to a real server, so an address alone never makes PostgreSQL safe.
+
+TEST_DATABASE_NAME = "studiotrack_test"          # or studiotrack_test_<something>
+_CONTAINER_MARKER = Path("/.dockerenv")          # exists inside a Docker container
+_PG_OVERRIDES = ("PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGSERVICE", "PGSERVICEFILE", "PGSYSCONFDIR")
+
+
+def postgres_test_problem(url: str) -> str | None:
+    """Why a PostgreSQL address may not be used for tests. Messages never repeat a configured value."""
+    if os.environ.get("POSTGRES_TESTS") != "isolated":
+        return "set POSTGRES_TESTS=isolated (in the environment) to test against PostgreSQL"
+    if overrides := [name for name in _PG_OVERRIDES if os.environ.get(name)]:
+        return "unset these variables before testing against PostgreSQL: " + ", ".join(overrides)
+    parsed = make_url(url)
+    if parsed.query:
+        return "a test database URL must not have ?options: they can change the server or database"
+    if parsed.host not in ("localhost", "127.0.0.1", "::1"):
+        return "a test database URL must name localhost, 127.0.0.1 or ::1"
+    name = parsed.database or ""
+    dedicated = name == TEST_DATABASE_NAME or name.startswith(TEST_DATABASE_NAME + "_")
+    if not (dedicated and name.replace("_", "").replace("-", "").isalnum()):
+        return f"the PostgreSQL test database must be called {TEST_DATABASE_NAME} or {TEST_DATABASE_NAME}_<name>"
+    return None
+
+
+def postgres_context_problem(url: str, production: bool) -> str | None:
+    """Why this process may not connect to a PostgreSQL (or any non-SQLite) database. Allowed:
+    production declared by the host or shell, an opted-in test database, or the Docker Compose stack."""
+    set_by_host = {key.upper() for key in os.environ}  # a .env file cannot declare any of this
+    if production:
+        if {"ENVIRONMENT", "DATABASE_URL"} <= set_by_host:
+            return None
+        return ("Refusing to connect: production needs ENVIRONMENT and DATABASE_URL both set as environment "
+                "variables, not read from a .env file")
+    parsed = make_url(url)
+    if _CONTAINER_MARKER.exists() and not parsed.query and (parsed.host, parsed.database) == ("db", "studiotrack"):
+        return None  # the database service in docker-compose.yml, reachable only inside that stack
+    if os.environ.get("ENVIRONMENT", "").strip().lower() == "test" and not postgres_test_problem(url):
+        return None
+    return ("Refusing to connect: local development uses SQLite only (run run_local.ps1, or set "
+            "DATABASE_URL=sqlite:///local_run.db). PostgreSQL needs ENVIRONMENT=production, or the isolated "
+            "test settings described in README.md")
 
 
 class Settings(BaseSettings):
@@ -43,8 +137,9 @@ class Settings(BaseSettings):
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]  # env: JSON array
-    # Optional regex for extra origins, e.g. Vercel / Cloudflare preview builds:
-    cors_origin_regex: str | None = r"^https://.*\.vercel\.app$"
+    # Optional regex for extra origins (preview builds). Nothing is trusted unless set, and it must name
+    # this project, e.g. ^https://[a-z0-9-]+\.studiotrack-ai\.pages\.dev$
+    cors_origin_regex: str | None = None
 
     # Studio
     studio_timezone: str = "Asia/Kolkata"
@@ -94,6 +189,18 @@ class Settings(BaseSettings):
     deadline_reminder_hours: float = 2.0
     background_jobs: bool = True  # outbox dispatcher + deadline reminders
 
+    @field_validator("environment")
+    @classmethod
+    def _tidy_environment(cls, v: str) -> str:
+        return v.strip().lower()
+
+    @field_validator("supabase_url", "supabase_publishable_key", "supabase_service_role_key", "supabase_jwt_secret")
+    @classmethod
+    def _blank_is_unset(cls, v: str | None) -> str | None:
+        # A blank environment variable switches off a value from .env. run_local.ps1 passes a single space
+        # because Windows PowerShell removes a variable that is set to an empty string.
+        return v.strip() or None if v else None
+
     @field_validator("cors_origins")
     @classmethod
     def _normalize_origins(cls, v: list[str]) -> list[str]:
@@ -112,16 +219,51 @@ class Settings(BaseSettings):
                 return "postgresql+psycopg://" + v[len(prefix):]
         return v
 
+    def database_problem(self) -> str | None:
+        """Why DATABASE_URL must not be connected to."""
+        url = self.database_url
+        if reason := database_ambiguity(url):
+            return f"Refusing to connect: {reason}"
+        if url.startswith("sqlite"):
+            return None
+        return postgres_context_problem(url, self.is_production)
+
+    def dotenv_remote_problem(self, name: str) -> str | None:
+        """Why the remote address in setting `name` must not be used: it came from a .env file, not from the
+        shell or the hosting platform. A developer's .env often holds live values."""
+        if name.upper() in {key.upper() for key in os.environ} or is_local_url(getattr(self, name)):
+            return None
+        return (f"Refusing to use the remote service in {name.upper()}: it was read from a .env file. For local "
+                "work use run_local.ps1. To really use it, set it as an environment variable in your shell.")
+
+    def startup_problems(self) -> list[str]:
+        """Why the app must not start with this configuration. Nothing here repeats a configured value."""
+        if self.environment not in ENVIRONMENTS:
+            return ["ENVIRONMENT must be one of: " + ", ".join(ENVIRONMENTS)]
+        if self.uses_supabase and (problem := self.dotenv_remote_problem("supabase_url")):
+            return [problem]
+        if self.is_production:
+            return self.production_problems()
+        # On Vercel, both production and preview deployments are reachable by anyone.
+        if os.environ.get("VERCEL") and os.environ.get("VERCEL_ENV") != "development":
+            return ["ENVIRONMENT must be 'production' on a Vercel deployment"]
+        return []
+
     def production_problems(self) -> list[str]:
         """Configuration that is acceptable in development but unsafe in production."""
         problems = []
-        weak = ("change-me", "dev-only", "dev-insecure", "test-")
+        # "local-development-only" marks the values written in run_local.ps1, which anyone can read.
+        weak = ("change-me", "dev-only", "dev-insecure", "test-", "local-development-only")
         for name in ("jwt_secret_key", "email_approval_secret"):
             value = getattr(self, name)
-            if len(value) < 32 or any(w in value for w in weak):
+            if len(value) < 32 or any(w in value.lower() for w in weak):
                 problems.append(f"{name.upper()} must be a long random value (not a placeholder)")
         if self.database_url.endswith("studiotrack:studiotrack@localhost:5434/studiotrack"):
             problems.append("DATABASE_URL still points at the local development database")
+        if self.database_url.startswith("sqlite"):
+            problems.append("DATABASE_URL must be a PostgreSQL database, not a SQLite file")
+        if not self.admin_mfa_required:
+            problems.append("ADMIN_MFA_REQUIRED must stay true: admins sign in with two steps")
         if self.email_enabled:
             if self.email_provider != "mcp":
                 problems.append("EMAIL_PROVIDER must be 'mcp' in production")
@@ -138,6 +280,15 @@ class Settings(BaseSettings):
         public_origins = [o for o in self.cors_origins if "localhost" not in o and "127.0.0.1" not in o]
         if "*" in self.cors_origins or not public_origins:
             problems.append('CORS_ORIGINS must be a JSON list of the web app URL(s), e.g. ["https://studiotrack-ai.pages.dev"]')
+        if self.cors_origin_regex:
+            try:
+                pattern = re.compile(self.cors_origin_regex)
+                too_wide = any(pattern.fullmatch(origin) for origin in _STRANGER_ORIGINS)
+            except re.error:
+                too_wide = True
+            if too_wide:
+                problems.append("CORS_ORIGIN_REGEX is invalid or matches other people's sites; "
+                                "name this project in it or leave it empty")
         return problems
 
     @property

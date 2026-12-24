@@ -25,6 +25,10 @@ def _make_engine(url: str):
     return engine
 
 
+# Checked here because the app, the scripts and Alembic all reach the database through this module.
+if _unsafe := get_settings().database_problem():
+    raise RuntimeError(_unsafe)
+
 engine = _make_engine(get_settings().database_url)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 

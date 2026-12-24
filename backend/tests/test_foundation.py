@@ -121,7 +121,8 @@ def test_cors_normalization_does_not_weaken_production_checks():
 
     good = dict(environment="production", jwt_secret_key="x" * 48, email_approval_secret="y" * 48,
                 database_url="postgresql+psycopg://u:p@db:5432/studiotrack", app_base_url="https://studiotrack.example.com",
-                email_provider="mcp", gmail_backend="gmail")  # the test env defaults these to mock
+                email_provider="mcp", gmail_backend="gmail",  # the test env defaults these to mock
+                admin_mfa_required=True)
     for bad in (["*"], ["*/"], ["http://localhost:5173/"], ["/"], ["", " "], []):
         s = Settings(**good, cors_origins=bad)
         assert any("CORS_ORIGINS" in p for p in s.production_problems()), (bad, s.cors_origins)
@@ -143,6 +144,7 @@ def test_production_refuses_placeholder_secrets():
     good_kwargs = dict(environment="production", jwt_secret_key="x" * 48, email_approval_secret="y" * 48,
                        email_provider="mcp", database_url="postgresql+psycopg://u:p@db:5432/studiotrack",
                        gmail_backend="gmail", gmail_credentials_file="/s/creds.json", gmail_token_file="/s/token.json",
+                       admin_mfa_required=True,
                        app_base_url="https://studiotrack.example.com", cors_origins=["https://studiotrack.example.com"])
     assert Settings(**good_kwargs).production_problems() == []
     wildcard = Settings(**{**good_kwargs, "cors_origins": ["*"]})

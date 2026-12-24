@@ -4,7 +4,9 @@ WORKDIR /web
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
-RUN npm run build
+# docker-compose.yml passes localpreview, so the local stack never talks to the production Supabase project.
+ARG BUILD_MODE=production
+RUN npm run build -- --mode "$BUILD_MODE"
 
 FROM nginx:1.27-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf

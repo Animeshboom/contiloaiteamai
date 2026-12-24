@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { api, auth } from "./api"
 import { setStudioTimezone, studioTodayNow } from "./format"
 import { supabaseNeedsCode, supabaseVerifyCode, type LoginResult } from "./mfa"
+import { rememberThisDevice, resumeTrustedDevice } from "./remember-device"
 import { loginEmail, supabase } from "./supabase"
 import type { AppConfig, Role, TokenResponse, User } from "./types"
 
@@ -14,7 +15,7 @@ interface AuthState {
   /** ``identifier`` is an email or an Employee ID such as EMP001. */
   login: (identifier: string, password: string) => Promise<LoginResult>
   /** Second sign-in step for admins with two-step login. */
-  completeMfa: (mfaToken: string, code: string) => Promise<User>
+  completeMfa: (mfaToken: string, code: string, remember?: boolean) => Promise<User>
   logout: () => void
   setToken: (token: string) => void
   /** Reload the signed-in user (and config) from the API. */
@@ -93,7 +94,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const me = await api.post<User>("/auth/session")  // artists: this device becomes the only signed-in one
       if (me.role === "artist") void supabase.auth.signOut({ scope: "others" })
       // Admin with an authenticator factor: Supabase needs the code before the token counts as two-step (aal2).
-      if (me.role === "admin" && await supabaseNeedsCode()) return { mfaRequired: true, mfaToken: "", user: me }
+      // A device this admin trusted may skip it; the server decides, from a cookie this code cannot read.
+      if (me.role === "admin" && await supabaseNeedsCode() && !(await resumeTrustedDevice())) return { mfaRequired: true, mfaToken: "", user: me }
       setMfaSetupRequired(false)
       return bootstrap()
     }
@@ -106,7 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return bootstrap()
   }, [bootstrap])
 
-  const completeMfa = useCallback(async (mfaToken: string, code: string) => {
+  const completeMfa = useCallback(async (mfaToken: string, code: string, remember = false) => {
     if (supabase) {
       auth.set(await supabaseVerifyCode(code))
     } else {
@@ -114,6 +116,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!res.access_token) throw new Error("Sign-in failed. Start again.")
       auth.set(res.access_token)
     }
+    if (remember) await rememberThisDevice()
     setMfaSetupRequired(false)
     return bootstrap()
   }, [bootstrap])

@@ -4,11 +4,19 @@ Usage:
     python -m scripts.seed_demo
 """
 import sys
-from app.core.database import SessionLocal
-from tests.fixtures import seed_demo
+from app.core.config import get_settings
 
 
 def main() -> None:
+    settings = get_settings()
+    # Demo accounts have published passwords. Only a SQLite file is certainly local: a PostgreSQL address on
+    # localhost can be a tunnel to a real database.
+    if settings.is_production or not settings.database_url.startswith("sqlite"):
+        sys.exit("Refusing to seed demo data: this needs a SQLite database and ENVIRONMENT=development. "
+                 "Use run_local.ps1.")
+    from app.core.database import SessionLocal
+    from tests.fixtures import seed_demo
+
     print("Seeding StudioTrack AI demo data...")
     with SessionLocal() as db:
         seed_demo(db)

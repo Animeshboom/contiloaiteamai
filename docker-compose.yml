@@ -26,7 +26,16 @@ services:
     environment:
       # Local stack defaults to development (production mode requires public URLs; see PRODUCTION_DEPLOYMENT_GUIDE.md)
       ENVIRONMENT: ${APP_ENVIRONMENT:-development}
+      RUN_MIGRATIONS: "true" # this stack's own database is migrated on start, except in production mode
       DATABASE_URL: postgresql+psycopg://studiotrack:${POSTGRES_PASSWORD:-studiotrack}@db:5432/studiotrack
+      # This stack has its own database, so it also uses its own sign-in: never a Supabase project from .env.
+      AUTH_PROVIDER: local
+      SUPABASE_URL: ""
+      SUPABASE_PUBLISHABLE_KEY: ""
+      SUPABASE_SERVICE_ROLE_KEY: ""
+      SUPABASE_JWT_SECRET: ""
+      NEXT_PUBLIC_SUPABASE_URL: ""
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ""
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
       CORS_ORIGINS: '["${APP_BASE_URL:-http://localhost:8080}"]'
       EMAIL_PROVIDER: mcp
@@ -58,6 +67,8 @@ services:
     profiles: ["app"]
     build:
       context: ./frontend
+      args:
+        BUILD_MODE: localpreview
     ports:
       - "${WEB_PORT:-8080}:80"
     depends_on:

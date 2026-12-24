@@ -73,22 +73,25 @@ export const useSubmissions = (f: Q = {}, enabled = true) =>
 export const useSubmission = (id: number | undefined) =>
   useQuery({ queryKey: keys.submission(id ?? 0), queryFn: () => api.get<Submission>(`/submissions/${id}`), enabled: !!id })
 
+/** How often screens shared between the admin and leads check for changes. */
+const LIVE_MS = 10_000
+
 export const useNotifications = (f: Q = {}) =>
-  useQuery({ queryKey: keys.notifications(f), queryFn: () => api.get<AppNotification[]>("/notifications", f), refetchInterval: 30_000 })
+  useQuery({ queryKey: keys.notifications(f), queryFn: () => api.get<AppNotification[]>("/notifications", f), refetchInterval: LIVE_MS })
 export const useUnreadCount = () =>
-  useQuery({ queryKey: keys.unread, queryFn: () => api.get<{ unread: number }>("/notifications/unread-count"), refetchInterval: 30_000 })
+  useQuery({ queryKey: keys.unread, queryFn: () => api.get<{ unread: number }>("/notifications/unread-count"), refetchInterval: LIVE_MS })
 export const useEmailLogs = (f: Q = {}, enabled = true) =>
   useQuery({ queryKey: keys.emailLogs(f), queryFn: () => api.get<EmailLogEntry[]>("/email-logs", f), enabled, refetchInterval: 15_000 })
 
 export const useReports = (f: Q = {}) =>
-  useQuery({ queryKey: keys.reports(f), queryFn: () => api.get<ReportListItem[]>("/reports", f) })
+  useQuery({ queryKey: keys.reports(f), queryFn: () => api.get<ReportListItem[]>("/reports", f), refetchInterval: LIVE_MS })
 export const useReport = (id: number | undefined) =>
-  useQuery({ queryKey: keys.report(id ?? 0), queryFn: () => api.get<Report>(`/reports/${id}`), enabled: !!id })
+  useQuery({ queryKey: keys.report(id ?? 0), queryFn: () => api.get<Report>(`/reports/${id}`), enabled: !!id, refetchInterval: LIVE_MS })
 export const useReportMetrics = (f: Q = {}) =>
-  useQuery({ queryKey: keys.reportMetrics(f), queryFn: () => api.get<ReportMetrics>("/reports/metrics", f) })
+  useQuery({ queryKey: keys.reportMetrics(f), queryFn: () => api.get<ReportMetrics>("/reports/metrics", f), refetchInterval: LIVE_MS })
 
 export const useTeamReportStatus = (f: Q = {}, enabled = true) =>
-  useQuery({ queryKey: keys.teamReportStatus(f), queryFn: () => api.get<TeamReportStatus[]>("/reports/team-status", f), enabled, refetchInterval: 60_000 })
+  useQuery({ queryKey: keys.teamReportStatus(f), queryFn: () => api.get<TeamReportStatus[]>("/reports/team-status", f), enabled, refetchInterval: LIVE_MS })
 
 export const useMyMonth = () => useQuery({ queryKey: keys.myMonth, queryFn: () => api.get<MonthStats>("/attendance/me/month") })
 export const useLeave = (f: Q = {}, enabled = true) =>

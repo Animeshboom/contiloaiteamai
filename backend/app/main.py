@@ -27,10 +27,9 @@ log = logging.getLogger("studiotrack")
 
 settings = get_settings()
 
-if settings.is_production:
-    _problems = settings.production_problems()
-    if _problems:  # fail fast rather than run with insecure defaults
-        raise RuntimeError("Refusing to start in production:\n  - " + "\n  - ".join(_problems))
+_problems = settings.startup_problems()
+if _problems:  # fail fast rather than run with insecure defaults
+    raise RuntimeError("Refusing to start in production:\n  - " + "\n  - ".join(_problems))
 
 
 @asynccontextmanager

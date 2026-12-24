@@ -12,6 +12,25 @@ $BackendDir = Join-Path $RootDir "backend"
 $FrontendDir = Join-Path $RootDir "frontend"
 $PythonExe = Join-Path $BackendDir ".venv\Scripts\python.exe"
 
+# Force local settings. Environment variables override .env, which may hold production values.
+$env:ENVIRONMENT = "development"
+$env:DATABASE_URL = "sqlite:///local_run.db"
+$env:AUTH_PROVIDER = "local"
+$env:ADMIN_MFA_REQUIRED = "false"   # local only: no authenticator code for the demo admin
+# A space, not "": Windows PowerShell removes empty variables, which would let .env values back in.
+$env:SUPABASE_URL = " "
+$env:SUPABASE_PUBLISHABLE_KEY = " "
+$env:SUPABASE_SERVICE_ROLE_KEY = " "
+$env:SUPABASE_JWT_SECRET = " "
+# Local-only values, so that production secrets and web addresses in .env are not used here.
+$env:JWT_SECRET_KEY = "local-development-only-jwt-key-0123456789"
+$env:EMAIL_APPROVAL_SECRET = "local-development-only-email-key-0123456789"
+$env:CORS_ORIGINS = '["http://localhost:5173","http://127.0.0.1:5173"]'
+$env:APP_BASE_URL = "http://localhost:5173"
+$env:EMAIL_ENABLED = "false"
+$env:EMAIL_PROVIDER = "mock"
+$env:GMAIL_BACKEND = "mock"
+
 # 1. Verify virtual environment
 if (-not (Test-Path $PythonExe)) {
     Write-Host "[1/4] Creating backend virtual environment..." -ForegroundColor Yellow
@@ -24,11 +43,13 @@ if (-not (Test-Path $PythonExe)) {
 # 2. Check and initialize SQLite database
 Push-Location $BackendDir
 try {
-    Write-Host "[2/4] Applying database migrations..." -ForegroundColor Yellow
-    & $PythonExe -m alembic upgrade head
+    Write-Host "[2/4] Preparing local SQLite database..." -ForegroundColor Yellow
+    & $PythonExe -m scripts.init_local_db
+    if ($LASTEXITCODE -ne 0) { throw "Local database setup failed." }
 
     Write-Host "[2/4] Seeding demo studio data..." -ForegroundColor Yellow
     & $PythonExe -m scripts.seed_demo
+    if ($LASTEXITCODE -ne 0) { throw "Demo data seeding failed." }
 } finally {
     Pop-Location
 }

@@ -49,6 +49,8 @@ def login_email(identifier: str) -> str:
 # ---------------- Supabase Admin API ----------------
 
 def _admin_headers() -> dict:
+    if problem := get_settings().dotenv_remote_problem("supabase_url"):  # creating or changing real logins
+        raise IdentityError(problem)
     key = get_settings().supabase_service_role_key
     if not key:
         raise IdentityError("SUPABASE_SERVICE_ROLE_KEY is not set")
@@ -87,6 +89,14 @@ def _find_supabase_user(email: str) -> str | None:
         if len(users) < 1000:
             return None
         page += 1
+
+
+def list_factors(auth_user_id: str) -> list[dict]:
+    """The account's two-step factors (Supabase Admin API)."""
+    factors = _request("GET", f"/admin/users/{auth_user_id}/factors")
+    if not isinstance(factors, list):
+        raise IdentityError("Unexpected reply while reading two-step factors")
+    return factors
 
 
 def create_login(email: str, password: str, *, link_existing: bool = False) -> tuple[str, str | None]:

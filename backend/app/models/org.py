@@ -84,6 +84,22 @@ class KnownDevice(Base):
     first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
 
 
+class TrustedDevice(Base):
+    """A browser an admin approved to skip the authenticator code for a while (services/trusted_devices)."""
+    __tablename__ = "trusted_devices"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False)  # the account's, at approval
+    authenticator_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    description: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
 holiday_teams = Table(
     "holiday_teams", Base.metadata,
     Column("holiday_id", ForeignKey("holidays.id", ondelete="CASCADE"), primary_key=True),

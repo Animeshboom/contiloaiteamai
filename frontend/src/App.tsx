@@ -2,6 +2,7 @@ import { Suspense, lazy, type ReactNode } from "react"
 import { Navigate, Route, Routes, useLocation } from "react-router-dom"
 
 import { EmptyState } from "@/components/common"
+import { StepUpDialog } from "@/components/step-up-dialog"
 import { AppShell } from "@/components/shell"
 import { ShapeLoader } from "@/components/shape-loader"
 import { Button } from "@/components/ui/button"
@@ -68,6 +69,7 @@ function PageLoading() {
 export default function App() {
   return (
     <Suspense fallback={<PageLoading />}>
+    <StepUpDialog />
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/" element={<Home />} />

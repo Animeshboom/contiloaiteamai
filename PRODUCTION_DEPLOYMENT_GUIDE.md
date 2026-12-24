@@ -2,6 +2,13 @@
 
 Cloudflare Pages (web) · Render (API) · Neon (Postgres) · GitHub (source and CI). Every service runs on its free plan, and no card is required.
 
+> **Read [Production database migrations](#production-database-migrations-manual) before pushing to `main`.**
+> Migrations are never applied by a deploy: you run them yourself, after a backup.
+>
+> **Vercel:** `vercel.json` also describes a Vercel deployment, and a connected Vercel project deploys every push to
+> `main`. If your team uses a Vercel address, that is production too (with its own database): check
+> [Vercel settings](#vercel-settings-to-check-before-pushing) first.
+
 > **Never paste passwords, connection strings or tokens into chat, issues or commits.** Type them only into the provider dashboards, or into the git-ignored `.e2e.env` file on your machine.
 
 Placeholders used below:
@@ -22,7 +29,7 @@ GitHub → repo → **Actions**: wait for **CI** to be green (all 3 jobs). Then 
 - GitHub → **Pull requests → New pull request** → base `main` ← compare `deploy/cloudflare-render-neon` → **Create** → **Merge** (no force-push needed),
   or locally: `git switch main && git merge --ff-only deploy/cloudflare-render-neon && git push origin main`
 
-> Pushing to `main` also triggers the **old** Vercel project, if it is still connected. That's harmless: it was already broken and isn't used by the new deployment.
+> Pushing to `main` also triggers every connected Vercel project. Do not assume it is unused: check which address your team opens.
 
 ## 2. Neon: database
 
@@ -33,14 +40,15 @@ GitHub → repo → **Actions**: wait for **CI** to be green (all 3 jobs). Then 
    - Copy the connection string. It looks like `postgresql://neondb_owner:****@ep-xxxx.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require`
 3. Keep it in your password manager. You paste it only into Render (step 3).
 
-Tables are created automatically by the API on first start (`alembic upgrade head`).
+Starting the API does not create or change tables. Run `alembic upgrade head` yourself, as below, before the first start.
 
-*Optional, to check migrations from your PC before Render (PowerShell, from `backend/`):*
+*From your PC (PowerShell, from `backend/`):*
 ```powershell
+$env:ENVIRONMENT = "production"               # required: says you mean the real database
 $env:DATABASE_URL = Read-Host "Neon URL"      # pasted locally, never shown in chat
 .venv\Scripts\python -m alembic upgrade head
-.venv\Scripts\python -m alembic current       # should print 07a8f7ba0f96 (head)
-Remove-Item Env:DATABASE_URL
+.venv\Scripts\python -m alembic current       # should end with (head)
+Remove-Item Env:DATABASE_URL, Env:ENVIRONMENT
 ```
 
 ## 3. Render: API
@@ -64,7 +72,6 @@ Remove-Item Env:DATABASE_URL
 
 4. **Apply**. The first build takes ~5 minutes. In **Logs** you should see:
    ```
-   Running upgrade  -> 3e6f6404fdc8, initial schema   ... -> 07a8f7ba0f96
    Bootstrap: admin <your email> created.
    Uvicorn running on http://0.0.0.0:10000
    ```
@@ -130,7 +137,7 @@ Then run `py -3.11 scripts/e2e_workflow.py`. It creates a dummy team, lead, arti
 ```
 edit with Claude Code → git commit → git push origin main
    ├─ GitHub Actions CI (≈4–6 min) ── fails? → nothing deploys to Render; fix and push again
-   ├─ Render: waits for CI ✔ → builds image → migrates → health check → switches traffic (zero-downtime)
+   ├─ Render: waits for CI ✔ → builds image → health check → switches traffic (zero-downtime)
    └─ Cloudflare Pages: npm test && build → publishes (a failed build keeps the previous version live)
 ```
 - Work on a branch and open a PR to get CI plus a Cloudflare **preview URL** before merging.
@@ -142,11 +149,49 @@ edit with Claude Code → git commit → git push origin main
 1. Change models in `backend/app/models/`, then generate a migration locally against your Docker DB:
    ```bash
    docker compose up -d db
-   cd backend && .venv/Scripts/alembic revision --autogenerate -m "describe change"
+   docker compose exec db createdb -U studiotrack studiotrack_test_migrations    # once
+   cd backend
+   export ENVIRONMENT=test POSTGRES_TESTS=isolated
+   export DATABASE_URL=postgresql+psycopg://studiotrack:studiotrack@localhost:5434/studiotrack_test_migrations
+   .venv/Scripts/alembic upgrade head
+   .venv/Scripts/alembic revision --autogenerate -m "describe change"
    ```
 2. Review the generated file. It must be **additive** (no drops or renames of live columns, and new columns nullable or with a server default).
-3. Push. CI applies it to an empty Postgres and runs `alembic check`. Render applies it at start.
-4. Risky change? First, Neon console → **Branches → Create branch** from `main` (an instant copy, which works as a restore point).
+3. Push a branch and open a pull request. CI applies the migration to an empty Postgres and runs `alembic check`.
+
+### Production database migrations (manual)
+
+Nothing applies migrations to production for you: not Vercel, not Render, not the container
+(`RUN_MIGRATIONS` is ignored when `ENVIRONMENT=production`). Do this as a separate step **before** merging
+code that needs the new schema, unless that release says it works without it.
+
+1. **Back up** the database and check that the backup can be read (Supabase/Postgres: `pg_dump -Fc`, then
+   `pg_restore --list`; Neon: create a branch).
+2. See where you are: `alembic current`. Preview the SQL: `alembic upgrade <current>:head --sql`.
+3. From your PC, in `backend/`, with `ENVIRONMENT=production` and `DATABASE_URL` set in that shell only (as in
+   step 2 above): `alembic upgrade head`.
+4. Check: `alembic current` ends with `(head)`, row counts are unchanged, and the app signs in.
+
+Never run `alembic downgrade` against production.
+
+## Vercel settings to check before pushing
+
+The API refuses to start, and the whole site stops working, if these are wrong. Check the live project under
+**Settings → Environment Variables**, for Production (and Preview, if you use previews). Never copy the values
+into chat, issues or commits.
+
+| Variable | Needed |
+|---|---|
+| `ENVIRONMENT` | `production` |
+| `DATABASE_URL` | set, PostgreSQL (not SQLite) |
+| `JWT_SECRET_KEY`, `EMAIL_APPROVAL_SECRET` | set, 32+ random characters, without `change-me`, `dev-only`, `dev-insecure`, `test-` or `local-development-only`. Do not change a working `JWT_SECRET_KEY`: stored AI keys could no longer be read. |
+| `CORS_ORIGINS` | JSON list containing the site's public address |
+| `CORS_ORIGIN_REGEX` | absent, or naming only this project (not `.*\.vercel\.app`) |
+| `ADMIN_MFA_REQUIRED` | absent or `true` |
+| `AUTH_PROVIDER` | `supabase` if sign-in uses Supabase |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | required with `AUTH_PROVIDER=supabase` |
+| `EMAIL_ENABLED` | if `true`: also `EMAIL_PROVIDER=mcp`, `GMAIL_BACKEND=gmail` and a public `APP_BASE_URL` |
+| `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` | if the site signs in through Supabase (used at build time) |
 
 ## Rollback
 

@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { FileUp, FolderOpen, Link2, Plus, Send, X } from "lucide-react"
 import { toast } from "sonner"
 
-import { EmptyState, LoadingRows, PageHeader } from "@/components/common"
+import { EmptyState, ErrorState, LoadingRows, PageHeader } from "@/components/common"
 import { SceneStateChip, SceneStateLegend } from "@/components/submission-view"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -46,6 +46,19 @@ export default function SubmitWorkPage() {
   const submittable = (sid: number) => {
     const st = me?.scene_states[String(sid)]
     return st !== "submitted" && st !== "approved"
+  }
+
+  // A draft belongs to one assignment: never carry it over and send it against another.
+  const [draftFor, setDraftFor] = useState(selectedId)
+  if (draftFor !== selectedId) {
+    setDraftFor(selectedId)
+    if (draftFor !== undefined) {
+      setSceneIds([])
+      setDescription("")
+      setLinks([""])
+      setComments("")
+      setFiles([])
+    }
   }
 
   // Preselect scenes that need revision (or everything still open) when an assignment is chosen.
@@ -106,7 +119,8 @@ export default function SubmitWorkPage() {
   return (
     <>
       <PageHeader title="Submit work" description="Submit the scenes you've finished. You can submit some scenes now and the rest later. Your lead reviews each one." />
-      {assignments.isLoading ? <LoadingRows /> : open.length === 0 ? (
+      {assignments.error && !assignments.data ? <ErrorState error={assignments.error} onRetry={assignments.refetch} />
+        : assignments.isLoading ? <LoadingRows /> : open.length === 0 ? (
         <EmptyState title="Nothing to submit" description="You have no open assignments right now."
           action={<Button asChild size="sm" variant="outline"><Link to="/artist/assignments">View my assignments</Link></Button>} />
       ) : (

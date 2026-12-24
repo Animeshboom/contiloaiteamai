@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Link, useParams } from "react-router-dom"
 import { useQueryClient } from "@tanstack/react-query"
 import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Compass, FileEdit, FolderOpen, MailCheck, MessageSquareReply, Save, Send, Undo2 } from "lucide-react"
@@ -40,6 +40,18 @@ function Steps({ status }: { status: Report["status"] }) {
   )
 }
 
+const sameList = (a: string[], b: string[]) => [...a].sort().join() === [...b].sort().join()
+
+function Notice({ children, onDiscard }: { children: React.ReactNode; onDiscard?: () => void }) {
+  return (
+    <div role="alert" className="mb-4 flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+      <AlertTriangle className="size-4 shrink-0 text-warning" />
+      <span className="min-w-0 flex-1">{children}</span>
+      {onDiscard && <Button variant="outline" size="sm" onClick={onDiscard}>Discard my changes</Button>}
+    </div>
+  )
+}
+
 export default function ReportDetailPage() {
   const { id } = useParams()
   const { user, config } = useAuth()
@@ -54,26 +66,62 @@ export default function ReportDetailPage() {
   const [recipients, setRecipients] = useState<string[]>([])
   const [confirm, setConfirm] = useState(false)
   const [sending, setSending] = useState(false)
+  // The screen refreshes itself every few seconds. `known` is what the server last sent (or we last saved):
+  // a field that differs from it is being edited, and new server data must not replace it.
+  const known = useRef<{ id: number; subject: string; body: string; recipients: string[] } | null>(null)
+  const [changedElsewhere, setChangedElsewhere] = useState(false)
+  const loadServer = (from: Report) => {
+    known.current = { id: from.id, subject: from.subject, body: from.body, recipients: from.recipients }
+    setSubject(from.subject); setBody(from.body); setRecipients(from.recipients); setChangedElsewhere(false)
+  }
   useEffect(() => {
-    if (r) { setSubject(r.subject); setBody(r.body); setRecipients(r.recipients) }
-  }, [r?.id, r?.status, r?.body]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (!r) return
+    const was = known.current
+    if (!was || was.id !== r.id) return loadServer(r)
+    known.current = { id: r.id, subject: r.subject, body: r.body, recipients: r.recipients }
+    let clash = false
+    if (subject === was.subject) setSubject(r.subject)
+    else if (r.subject !== was.subject && r.subject !== subject) clash = true
+    if (body === was.body) setBody(r.body)
+    else if (r.body !== was.body && r.body !== body) clash = true
+    if (sameList(recipients, was.recipients)) setRecipients(r.recipients)
+    else if (!sameList(r.recipients, was.recipients) && !sameList(r.recipients, recipients)) clash = true
+    if (clash) setChangedElsewhere(true)
+  }, [r?.id, r?.subject, r?.body, r?.recipients.join()]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Save the edited text. Once sent to the admin only the recipients can still change. */
+  async function patchText() {
+    const locked = !!r?.submitted_at
+    const sent = { subject, body, recipients }
+    await api.patch(`/reports/${id}`, locked ? { recipients } : sent)
+    known.current = { ...known.current!, ...(locked ? { recipients } : sent) }
+    setChangedElsewhere(false)
+  }
 
   const invalidate = [["report"], ["reports"], ["email-logs"]]
-  const save = useAction(() => api.patch<Report>(`/reports/${id}`, { subject, body, recipients }), { success: "Draft saved", invalidate })
+  const save = useAction(patchText, { success: "Draft saved", invalidate })
   const draft = useAction(() => api.post<Report>(`/reports/${id}/gmail-draft`), { success: "Saved to Gmail drafts (not sent)", invalidate })
   const revoke = useAction(() => api.post<Report>(`/reports/${id}/revoke`), { success: "Returned to draft", invalidate })
   const [issues, setIssues] = useState("")
   const [comment, setComment] = useState("")
-  useEffect(() => { if (r) setIssues(r.issues ?? "") }, [r?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [notesUnsaved, setNotesUnsaved] = useState(false)
+  const knownIssues = useRef<{ id: number; text: string } | null>(null)
+  useEffect(() => {
+    if (!r) return
+    const was = knownIssues.current
+    knownIssues.current = { id: r.id, text: r.issues ?? "" }
+    if (!was || was.id !== r.id || issues === was.text) setIssues(r.issues ?? "")
+  }, [r?.id, r?.issues]) // eslint-disable-line react-hooks/exhaustive-deps
   const submitToAdmin = useAction(async () => {
-    if (r?.status === "draft" && (subject !== r.subject || body !== r.body)) await api.patch(`/reports/${id}`, { subject, body, recipients })
+    if (r?.status === "draft" && !r.submitted_at && (subject !== r.subject || body !== r.body)) await patchText()
     return api.post<Report>(`/reports/${id}/submit`, issues.trim() ? { issues: issues.trim() } : {})
   }, { success: "Sent to admin", invalidate: [...invalidate, ["notifications"]] })
   const reply = useAction(() => api.post<Report>(`/reports/${id}/comment`, { comment: comment.trim() }), {
     success: "Reply saved — the lead can see it", invalidate, onSuccess: () => setComment(""),
   })
 
-  if (error) return <ErrorState error={error} onRetry={refetch} />
+  // A failed background refresh keeps the report (and what is being typed) on screen.
+  if (error && !r) return <ErrorState error={error} onRetry={refetch} />
   if (isLoading || !r) return <LoadingRows />
   // Google Drive deliverable links collected into the report snapshot (optional field).
   type DeliverableLink = { artist_name?: string; scenes?: string[]; submitted_at?: string; url: string; work_description?: string }
@@ -83,14 +131,19 @@ export default function ReportDetailPage() {
   const isAdmin = user?.role === "admin"
   // With email off the in-app hand-off to the admin is the whole flow; hide the Gmail approve/send controls.
   const emailOn = config?.email_enabled !== false
-  const dirty = isDraft && (subject !== r.subject || body !== r.body || [...recipients].sort().join() !== [...r.recipients].sort().join())
+  const locked = !!r.submitted_at
+  const editable = isDraft && !locked
+  const textDiffers = subject.trim() !== r.subject || body !== r.body
+  const unsent = locked && !!known.current && textDiffers  // typed, but the report was sent without it
+  const unsentIssues = locked && !isAdmin && !!issues.trim() && issues.trim() !== (r.issues ?? "").trim()
+  const dirty = isDraft && ((editable && (subject !== r.subject || body !== r.body)) || !sameList(recipients, r.recipients))
 
   /** Explicit two-step action by the lead: approve exactly this text + recipients, then send. */
   async function approveAndSend() {
     setSending(true)
     try {
       if (isDraft) {
-        if (dirty) await api.patch(`/reports/${id}`, { subject, body, recipients })
+        if (dirty) await patchText()
         await api.post(`/reports/${id}/approve`, { recipients })
       }
       const res = await api.post<Report>(`/reports/${id}/send`)
@@ -120,6 +173,21 @@ export default function ReportDetailPage() {
         </div>
         {emailOn && <Steps status={r.status} />}
       </div>
+
+      {!!error && (
+        <Notice>Could not refresh: {errorMessage(error)} Your text is kept; it will try again.</Notice>
+      )}
+      {changedElsewhere && editable && dirty && (
+        <Notice onDiscard={() => loadServer(r)}>
+          This report changed somewhere else while you were editing. Your text is kept; saving replaces the other change.
+        </Notice>
+      )}
+      {(unsent || unsentIssues) && (
+        <Notice onDiscard={() => { loadServer(r); setIssues(r.issues ?? "") }}>
+          The report was sent to the admin before your latest changes were saved, so they were not included.
+          Copy anything you need before discarding.
+        </Notice>
+      )}
 
       {r.submitted_at ? (
         <div className="mb-4 flex gap-2 rounded-md border border-success/30 bg-success/5 px-3 py-2 text-sm">
@@ -210,12 +278,12 @@ export default function ReportDetailPage() {
         </Card>
       )}
 
-      <div className="grid gap-6 xl:grid-cols-[1fr_26rem]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_26rem]">
         <Card>
           <CardHeader>
             <CardTitle>{emailOn ? "Email" : "Report"}</CardTitle>
             <CardDescription>
-              {!isDraft ? "Locked after approval. Return to draft to edit." : emailOn ? "Edit freely. What you approve is exactly what is sent." : "Edit freely, then send it to the admin."}
+              {locked ? "Sent to the admin, so it is locked. To correct it, generate a new report and send that." : !isDraft ? "Locked after approval. Return to draft to edit." : emailOn ? "Edit freely. What you approve is exactly what is sent." : "Edit freely, then send it to the admin."}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -225,9 +293,9 @@ export default function ReportDetailPage() {
                 <TabsTrigger value="preview">Preview</TabsTrigger>
               </TabsList>
               <TabsContent value="edit" className="grid gap-4">
-                <Field label="Subject" htmlFor="rp-subj"><Input id="rp-subj" value={subject} disabled={!isDraft} onChange={(e) => setSubject(e.target.value)} /></Field>
+                <Field label="Subject" htmlFor="rp-subj"><Input id="rp-subj" value={subject} disabled={!editable} onChange={(e) => setSubject(e.target.value)} /></Field>
                 <Field label="Body (plain text)" htmlFor="rp-body">
-                  <Textarea id="rp-body" value={body} disabled={!isDraft} onChange={(e) => setBody(e.target.value)} className="min-h-[34rem] font-mono text-xs leading-relaxed" />
+                  <Textarea id="rp-body" value={body} disabled={!editable} onChange={(e) => setBody(e.target.value)} className="min-h-[34rem] font-mono text-xs leading-relaxed" />
                 </Field>
               </TabsContent>
               <TabsContent value="preview">
@@ -245,8 +313,8 @@ export default function ReportDetailPage() {
         </Card>
 
         <div className="space-y-6">
-          <LeadNotesCard report={r} editable={!isAdmin && isDraft && !r.submitted_at}
-            beforeSave={async () => { if (dirty) await api.patch(`/reports/${id}`, { subject, body, recipients }) }} />
+          <LeadNotesCard report={r} editable={!isAdmin && isDraft && !r.submitted_at} onUnsavedChange={setNotesUnsaved}
+            beforeSave={async () => { if (dirty) await patchText() }} />
           {!isAdmin && (
             <Card>
               <CardHeader>
@@ -258,8 +326,9 @@ export default function ReportDetailPage() {
                   <Textarea id="rp-issues" rows={4} maxLength={4000} value={issues} disabled={!!r.submitted_at} onChange={(e) => setIssues(e.target.value)}
                     placeholder="e.g. Render farm down 2 hours; SC05 slips to tomorrow." />
                 </Field>
-                {isDraft && <Button variant="outline" disabled={!dirty} loading={save.isPending} onClick={() => save.mutate(undefined)}><Save />Save draft</Button>}
-                <Button disabled={!!r.submitted_at} loading={submitToAdmin.isPending} onClick={() => submitToAdmin.mutate(undefined)}>
+                {editable && <Button variant="outline" disabled={!dirty} loading={save.isPending} onClick={() => save.mutate(undefined)}><Save />Save draft</Button>}
+                {notesUnsaved && editable && <p className="text-xs text-warning">Save your team lead notes first, so they reach the admin.</p>}
+                <Button disabled={!!r.submitted_at || (notesUnsaved && editable)} loading={submitToAdmin.isPending} onClick={() => submitToAdmin.mutate(undefined)}>
                   <Send />{r.submitted_at ? `Sent to admin at ${formatDateTime(r.submitted_at)}` : "Send to admin"}
                 </Button>
               </CardContent>
@@ -334,9 +403,9 @@ export default function ReportDetailPage() {
               {isDraft && (
                 <>
                   <Button variant="outline" disabled={!dirty} loading={save.isPending} onClick={() => save.mutate(undefined)}><Save />Save draft</Button>
-                  <Button variant="outline" loading={draft.isPending} disabled={dirty || recipients.length === 0} onClick={() => draft.mutate(undefined)}
+                  <Button variant="outline" loading={draft.isPending} disabled={dirty || unsent || recipients.length === 0} onClick={() => draft.mutate(undefined)}
                     title={dirty ? "Save first" : undefined}><MailCheck />Save to Gmail drafts</Button>
-                  <Button disabled={recipients.length === 0 || body.trim().length < 10} onClick={() => setConfirm(true)}><Send />Approve &amp; send…</Button>
+                  <Button disabled={unsent || recipients.length === 0 || body.trim().length < 10} onClick={() => setConfirm(true)}><Send />Approve &amp; send…</Button>
                 </>
               )}
               {(r.status === "approved" || r.status === "failed") && (

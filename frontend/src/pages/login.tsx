@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react"
 import { Navigate, useNavigate } from "react-router-dom"
 
+import { RememberDeviceCheckbox } from "@/components/remember-device"
 import { Button } from "@/components/ui/button"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { Field, Input } from "@/components/ui/form-controls"
@@ -19,6 +20,7 @@ export default function LoginPage() {
   /** Set after a correct password when the admin must also enter the authenticator code. */
   const [mfaToken, setMfaToken] = useState<string | null>(null)
   const [code, setCode] = useState("")
+  const [remember, setRemember] = useState(false)
 
   if (user) return <Navigate to={homeFor(user.role)} replace />
 
@@ -50,6 +52,7 @@ export default function LoginPage() {
   function backToPassword() {
     setMfaToken(null)
     setCode("")
+    setRemember(false)
     logout()
   }
 
@@ -58,7 +61,7 @@ export default function LoginPage() {
     setBusy(true)
     setError(null)
     try {
-      const u = await completeMfa(mfaToken ?? "", code.trim())
+      const u = await completeMfa(mfaToken ?? "", code.trim(), remember)
       navigate(homeFor(u.role), { replace: true })
     } catch (err) {
       setCode("")
@@ -123,6 +126,7 @@ export default function LoginPage() {
                 className="font-mono text-lg tracking-[0.4em]" placeholder="123456" value={code}
                 onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />
             </Field>
+            <RememberDeviceCheckbox checked={remember} onChange={setRemember} />
             {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
             <Button type="submit" className="w-full" loading={busy} disabled={code.length !== 6}>Verify</Button>
             <button type="button" onClick={() => { backToPassword(); setError(null) }}
@@ -166,21 +170,21 @@ export default function LoginPage() {
             <div className="mt-2 grid grid-cols-3 gap-1.5">
               <button
                 type="button"
-                onClick={() => { setEmail("admin@demostudio.com"); setPassword("AdminPass123!"); }}
+                onClick={() => { setEmail("admin@studiotrack.demo"); setPassword("Admin@12345"); }}
                 className="rounded border bg-background/80 px-2 py-1 text-center font-medium transition-colors hover:bg-accent cursor-pointer"
               >
                 Admin
               </button>
               <button
                 type="button"
-                onClick={() => { setEmail("lead@demostudio.com"); setPassword("LeadPass1234!"); }}
+                onClick={() => { setEmail("lead.anim@studiotrack.demo"); setPassword("Lead@12345"); }}
                 className="rounded border bg-background/80 px-2 py-1 text-center font-medium transition-colors hover:bg-accent cursor-pointer"
               >
                 Lead
               </button>
               <button
                 type="button"
-                onClick={() => { setEmail("artist@demostudio.com"); setPassword("ArtistPass12!"); }}
+                onClick={() => { setEmail("artist.arjun@studiotrack.demo"); setPassword("Artist@12345"); }}
                 className="rounded border bg-background/80 px-2 py-1 text-center font-medium transition-colors hover:bg-accent cursor-pointer"
               >
                 Artist

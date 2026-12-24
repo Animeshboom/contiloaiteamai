@@ -24,6 +24,7 @@ export class ApiError extends Error {
 let token: string | null = localStorage.getItem(TOKEN_KEY)
 let onUnauthorized: (() => void) | null = null
 let onMfaRequired: (() => void) | null = null
+let onStepUp: (() => Promise<boolean>) | null = null
 
 export const auth = {
   get token() {
@@ -41,6 +42,10 @@ export const auth = {
   onMfaRequired(cb: () => void) {
     onMfaRequired = cb
   },
+  /** The server wants a fresh authenticator code (403 "step_up_required"). Resolve true to repeat the request. */
+  onStepUp(cb: (() => Promise<boolean>) | null) {
+    onStepUp = cb
+  },
 }
 
 type Query = Record<string, string | number | boolean | null | undefined>
@@ -56,6 +61,14 @@ function buildUrl(path: string, query?: Query) {
 }
 
 async function send(method: string, path: string, body?: BodyInit, json = false, query?: Query): Promise<Response> {
+  const res = await sendOnce(method, path, body, json, query)
+  if (res.status !== 403 || !onStepUp) return res
+  const data = await res.clone().json().catch(() => ({}))
+  if (data.error !== "step_up_required" || !(await onStepUp())) return res
+  return sendOnce(method, path, body, json, query)
+}
+
+async function sendOnce(method: string, path: string, body?: BodyInit, json = false, query?: Query): Promise<Response> {
   const headers: Record<string, string> = {}
   if (json) headers["Content-Type"] = "application/json"
   if (token) headers.Authorization = `Bearer ${token}`

@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.timeutils import utcnow
-from app.models import EmailLog, EmailStatus
+from app.models import DailyReport, EmailLog, EmailStatus, ReportStatus
 from app.services.email_gateway import DeliveryResult, GatewayError, open_gateway
 
 log = logging.getLogger("studiotrack.email")
@@ -76,6 +76,24 @@ def _record_success(row: EmailLog, res: DeliveryResult) -> None:
     row.error = None
 
 
+def _update_report(db: Session, row: EmailLog) -> None:
+    """A report can be delivered by the background retry, after the lead was told it failed. Record that,
+    or it would look unsent and could be revoked and sent a second time."""
+    if row.tool_name != "send_daily_report" or row.entity_type != "daily_report":
+        return
+    report = db.get(DailyReport, row.entity_id)
+    if not report or report.status not in (ReportStatus.APPROVED, ReportStatus.FAILED):
+        return
+    if row.payload.get("approval_reference") != report.approval_token:
+        return  # an older approval of this report
+    report.delivery_status = row.status.value
+    if row.status == EmailStatus.SENT:
+        report.status = ReportStatus.SENT
+        report.sent_at = row.sent_at
+        report.sent_by_id = row.triggered_by_id
+        report.gmail_message_id = row.provider_message_id
+
+
 def _give_up_abandoned(db: Session) -> None:
     """Rows claimed for their last attempt whose dispatcher died mid-batch stay PENDING with no attempts
     left, so nothing would ever pick them up again. Mark them FAILED so an admin can see and retry them."""
@@ -125,6 +143,7 @@ async def dispatch_pending(limit: int = 25, only_id: int | None = None) -> dict[
                     try:
                         res = await gw.call(row.tool_name, {**row.payload, "idempotency_key": row.idempotency_key})
                         _record_success(row, res)
+                        _update_report(db, row)
                         stats["sent"] += 1
                     except Exception as e:  # never let one email strand the rest of the batch
                         err = _as_gateway_error(e)

@@ -15,11 +15,12 @@ const auth = vi.hoisted(() => ({
   setToken: vi.fn(),
   refreshUser: vi.fn(),
   logout: vi.fn(),
+  mfaRequired: true,
 }))
 vi.mock("@/lib/auth-context", () => ({
   useAuth: () => ({
     user: { id: 1, role: auth.role, full_name: "Admin One", email: "admin@studio.test", team: null, mfa_enabled: auth.mfaEnabled },
-    config: { studio_today: "2026-11-20", eod_deadline_hour: 19, email_provider: "mock", gmail_backend: "mock" },
+    config: { studio_today: "2026-11-20", eod_deadline_hour: 19, email_provider: "mock", gmail_backend: "mock", admin_mfa_required: auth.mfaRequired },
     setToken: auth.setToken, refreshUser: auth.refreshUser, logout: auth.logout,
   }),
   useStudioDay: () => ["2026-11-20", () => {}, "2026-11-20"],
@@ -87,6 +88,32 @@ describe("security features", () => {
     expect(auth.refreshUser).toHaveBeenCalled()
     expect(JSON.parse(String(posted(fetchMock, "/api/v1/auth/mfa/enable").at(-1)![1].body))).toEqual({ code: "123456" })
     expect(posted(fetchMock, "/api/v1/auth/mfa/setup")).toHaveLength(1)  // a second setup would replace the scanned secret
+  })
+
+  it("offers to turn two-step off only where it is optional, and asks for the code", async () => {
+    fetchMock.mockImplementation((url: string) =>
+      url === "/api/v1/auth/mfa/disable" ? json(200, { access_token: "plain-tok" })
+        : url === "/api/v1/admin/ai-settings" ? json(200, { providers: [] }) : json(200, []))
+    auth.mfaEnabled = true
+    auth.mfaRequired = true
+    const { unmount } = render(wrap(<SettingsPage />))
+    expect(screen.queryByRole("button", { name: "Turn off" })).not.toBeInTheDocument()
+    unmount()
+
+    auth.mfaRequired = false
+    render(wrap(<SettingsPage />))
+    // Anything sent after the server ended the old session must wait until the new one is stored.
+    const deviceReads = () => fetchMock.mock.calls.filter(([u]) => u === "/api/v1/auth/trusted-devices").length
+    await waitFor(() => expect(deviceReads()).toBeGreaterThan(0))
+    const readsBefore = deviceReads()
+    auth.setToken.mockImplementation(() => expect(deviceReads()).toBe(readsBefore))
+    await userEvent.click(screen.getByRole("button", { name: "Turn off" }))
+    expect(posted(fetchMock, "/api/v1/auth/mfa/disable")).toHaveLength(0)
+    await userEvent.type(await screen.findByLabelText("Enter the 6-digit code from your authenticator app"), "123456")
+    await userEvent.click(screen.getByRole("button", { name: "Turn off two-step login" }))
+    await waitFor(() => expect(auth.setToken).toHaveBeenCalledWith("plain-tok"))
+    expect(JSON.parse(String(posted(fetchMock, "/api/v1/auth/mfa/disable")[0][1].body))).toEqual({ code: "123456" })
+    auth.mfaRequired = true
   })
 
   it("admin sees a locked account and unlocks it", async () => {

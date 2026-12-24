@@ -8,7 +8,7 @@ from app.models import AuthorizedRecipient, Role, RoleName, Team, User
 from app.schemas.org import (
     RecipientCreate, RecipientUpdate, TeamCreate, TeamOut, TeamUpdate, UserBrief, UserCreate, UserUpdate,
 )
-from app.services import audit, identity, scope, security_service
+from app.services import audit, identity, scope, security_service, trusted_devices
 
 
 def _user_snapshot(u: User) -> dict:
@@ -99,6 +99,7 @@ def update_user(db: Session, actor: User, user_id: int, data: UserUpdate, ip: st
                 t.lead_id = None
         u.role_id = _role(db, data.role).id
         u.token_version += 1  # force re-login with new permissions
+        trusted_devices.revoke_all(db, u, actor_id=actor.id, ip=ip, reason="role changed")
     db.flush()
     db.refresh(u)
     audit.record(db, actor_id=actor.id, action="user.update", entity_type="user", entity_id=u.id,
@@ -117,6 +118,7 @@ def set_active(db: Session, actor: User, user_id: int, active: bool, ip: str | N
     u.token_version += 1
     identity.set_login_enabled(u, active)
     if not active:
+        trusted_devices.revoke_all(db, u, actor_id=actor.id, ip=ip, reason="account deactivated")
         for t in db.scalars(select(Team).where(Team.lead_id == u.id)):
             t.lead_id = None
     audit.record(db, actor_id=actor.id, action="user.activate" if active else "user.deactivate",
@@ -129,6 +131,7 @@ def reset_password(db: Session, actor: User, user_id: int, new_password: str, ip
     u = get_user(db, actor, user_id)
     identity.set_password(u, new_password)
     u.token_version += 1
+    trusted_devices.revoke_all(db, u, actor_id=actor.id, ip=ip, reason="password reset")
     security_service.unlock(u)
     audit.record(db, actor_id=actor.id, action="user.password_reset", entity_type="user", entity_id=u.id, ip=ip)
     security_service.check_bulk(db, actor, "user.password_reset")
@@ -150,6 +153,7 @@ def reset_two_step(db: Session, actor: User, user_id: int, ip: str | None) -> Us
         raise ValidationFailed("Use the setup screen to change your own two-step login")
     u.totp_secret, u.totp_enabled = None, False
     u.token_version += 1
+    trusted_devices.revoke_all(db, u, actor_id=actor.id, ip=ip, reason="two-step reset")
     audit.record(db, actor_id=actor.id, action="user.mfa_reset", entity_type="user", entity_id=u.id, ip=ip)
     db.commit()
     db.refresh(u)

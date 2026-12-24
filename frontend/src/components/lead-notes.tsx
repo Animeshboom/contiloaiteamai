@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Link2, NotebookPen, Plus, Save, Trash2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -10,27 +10,48 @@ import type { LeadInput, Report } from "@/lib/types"
 
 const EMPTY: LeadInput = { blockers: "", tomorrow_plan: "", artist_remarks: {}, links: [] }
 
+const same = (a: LeadInput, b: LeadInput) => JSON.stringify(a) === JSON.stringify(b)
+
 /** Team lead's additions to the EOD report: blockers, tomorrow's plan, remarks per artist, files/links.
  *  Saving writes them into a "TEAM LEAD NOTES" block in the report text. Read-only for the admin. */
-export function LeadNotesCard({ report, editable, beforeSave }: {
+export function LeadNotesCard({ report, editable, beforeSave, onUnsavedChange }: {
   report: Report; editable: boolean
+  onUnsavedChange?: (unsaved: boolean) => void
   /** Save unsaved edits to the report text first, so the server-side notes block isn't lost. */
   beforeSave?: () => Promise<unknown>
 }) {
   const [v, setV] = useState<LeadInput>(EMPTY)
+  // `known` is what the server last sent (or we last saved); notes that differ from it are being typed
+  // and a refresh must not replace them.
+  const server = useMemo<LeadInput>(() => ({ ...EMPTY, ...(report.lead_input ?? {}) }), [report.lead_input])
+  const known = useRef<{ id: number; notes: LeadInput } | null>(null)
+  const [newer, setNewer] = useState(false)
   useEffect(() => {
-    setV({ ...EMPTY, ...(report.lead_input ?? {}) })
-  }, [report.id, report.lead_input])
+    const was = known.current
+    known.current = { id: report.id, notes: server }
+    if (!was || was.id !== report.id || same(v, was.notes)) { setV(server); setNewer(false) }
+    else if (!same(server, was.notes) && !same(server, v)) setNewer(true)
+  }, [report.id, server]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const unsaved = !same(v, server) && !!known.current && !same(v, known.current.notes)
+  useEffect(() => { onUnsavedChange?.(unsaved) }, [unsaved, onUnsavedChange])
 
   const save = useAction(
-    async () => { await beforeSave?.(); return api.patch<Report>(`/reports/${report.id}`, {
+    async () => { await beforeSave?.(); const saved = await api.patch<Report>(`/reports/${report.id}`, {
       lead_input: {
         blockers: v.blockers?.trim() || null,
         tomorrow_plan: v.tomorrow_plan?.trim() || null,
         artist_remarks: Object.fromEntries(Object.entries(v.artist_remarks).filter(([, x]) => x.trim())),
         links: v.links.filter((l) => l.url.trim()).map((l) => ({ label: l.label?.trim() || null, url: l.url.trim() })),
       },
-    }) },
+    })
+      // Compare with what the server actually stored (it trims); keep anything typed while saving.
+      const stored: LeadInput = { ...EMPTY, ...(saved.lead_input ?? {}) }
+      known.current = { id: report.id, notes: stored }
+      setV((current) => (current === v ? stored : current))
+      setNewer(false)
+      return saved
+    },
     { success: "Notes saved into the report", invalidate: [["report"], ["reports"]] },
   )
 
@@ -49,6 +70,13 @@ export function LeadNotesCard({ report, editable, beforeSave }: {
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
+        {editable && newer && (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-warning">
+            <span className="flex-1">Newer notes were saved elsewhere. Yours are kept.</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => { setV(server); setNewer(false) }}>Load newer notes</Button>
+          </div>
+        )}
+        {!editable && !same(v, server) && <p className="text-xs text-warning">Not saved: these changes are not part of the sent report.</p>}
         <Field label="Blockers / issues" htmlFor="ln-blockers">
           <Textarea id="ln-blockers" rows={3} maxLength={4000} disabled={!editable} value={v.blockers ?? ""}
             onChange={(e) => setV({ ...v, blockers: e.target.value })} placeholder="e.g. Render farm down 2 hours; need 2 more licences." />

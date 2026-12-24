@@ -3,7 +3,9 @@ from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, 
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.deps import client_ip, get_current_user, require_admin, require_lead_or_admin
+from app.core.deps import (
+    client_ip, ensure_fresh_code_for_account, get_current_user, require_admin, require_lead_or_admin,
+)
 from app.core.errors import ValidationFailed
 from app.models import LeaveStatus, User
 from app.schemas.artists import ArtistCreate, Credentials, ImportResult, LeaveCreate, LeaveDecision, LeaveOut
@@ -37,6 +39,7 @@ async def import_artists(request: Request, file: UploadFile = File(...), team_id
 def reset_password(user_id: int, request: Request, actor: User = Depends(require_admin),
                    db: Session = Depends(get_db)):
     """Generates a new password and shows it once. The person is signed out everywhere."""
+    ensure_fresh_code_for_account(db, actor, user_id)
     return svc.reset_password(db, actor, user_id, client_ip(request))
 
 

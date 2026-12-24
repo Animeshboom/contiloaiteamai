@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.deps import client_ip, require_admin
+from app.core.deps import client_ip, require_admin, require_fresh_admin
 from app.core.errors import NotFound, ValidationFailed
 from app.core.rate_limit import limiter
 from app.models import AIProviderSetting, User
@@ -94,13 +94,21 @@ def _clean_key(key: str | None) -> str | None:
     return key or None
 
 
+def _moves_saved_key(provider: str, row: AIProviderSetting | None, new_url: str | None) -> bool:
+    """True when `new_url` is somewhere the saved (or server) key has not been used before. A saved key is
+    write-only: sending it to a new address would let whoever chose the address read it."""
+    default = PROVIDERS[provider]["base_url"]
+    current = (row.base_url if row else None) or default
+    return (new_url or default) not in (current, default)
+
+
 @router.get("", response_model=AISettingsOut)
 def get_ai_settings(_: User = Depends(require_admin), db: Session = Depends(get_db)):
     return _out(db)
 
 
 @router.put("/{provider}", response_model=AISettingsOut)
-def update_provider(provider: str, body: ProviderUpdate, request: Request, actor: User = Depends(require_admin),
+def update_provider(provider: str, body: ProviderUpdate, request: Request, actor: User = Depends(require_fresh_admin),
                     db: Session = Depends(get_db)):
     _check_provider(provider)
     meta = PROVIDERS[provider]
@@ -112,7 +120,10 @@ def update_provider(provider: str, body: ProviderUpdate, request: Request, actor
         row.api_key_enc = ai_provider.encrypt_key(key)
         row.key_hint = key[-4:]
     row.model = (body.model or "").strip() or None
-    row.base_url = ai_provider.validate_base_url(body.base_url)
+    new_url = ai_provider.validate_base_url(body.base_url)
+    if not key and row.api_key_enc and _moves_saved_key(provider, row, new_url):
+        raise ValidationFailed("Enter the API key again to use it with a different base URL")
+    row.base_url = new_url
     row.updated_by_id = actor.id
 
     if body.make_active:
@@ -134,7 +145,7 @@ def update_provider(provider: str, body: ProviderUpdate, request: Request, actor
 
 
 @router.post("/{provider}/deactivate", response_model=AISettingsOut)
-def deactivate(provider: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(get_db)):
+def deactivate(provider: str, request: Request, actor: User = Depends(require_fresh_admin), db: Session = Depends(get_db)):
     """Stop using this provider (the app falls back to ANTHROPIC_API_KEY from the server, if set)."""
     _check_provider(provider)
     row = db.get(AIProviderSetting, provider)
@@ -147,7 +158,7 @@ def deactivate(provider: str, request: Request, actor: User = Depends(require_ad
 
 
 @router.delete("/{provider}/key", response_model=AISettingsOut)
-def delete_key(provider: str, request: Request, actor: User = Depends(require_admin), db: Session = Depends(get_db)):
+def delete_key(provider: str, request: Request, actor: User = Depends(require_fresh_admin), db: Session = Depends(get_db)):
     _check_provider(provider)
     row = db.get(AIProviderSetting, provider)
     if row:
@@ -163,7 +174,7 @@ def delete_key(provider: str, request: Request, actor: User = Depends(require_ad
 
 @router.post("/test", response_model=TestResult, status_code=status.HTTP_200_OK)
 @limiter.limit("10/minute")
-def test_provider(request: Request, body: TestRequest, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def test_provider(request: Request, body: TestRequest, _: User = Depends(require_fresh_admin), db: Session = Depends(get_db)):
     """Send a tiny request with the given (or saved) key so the admin knows it works before saving."""
     meta = PROVIDERS[body.provider]
     row = db.get(AIProviderSetting, body.provider)
@@ -172,6 +183,9 @@ def test_provider(request: Request, body: TestRequest, _: User = Depends(require
         key = get_settings().anthropic_api_key
     if not key:
         return TestResult(ok=False, message="Enter an API key first")
+    if not _clean_key(body.api_key) and _moves_saved_key(body.provider, row, ai_provider.validate_base_url(body.base_url)
+                                                         or (row.base_url if row else None)):
+        return TestResult(ok=False, message="Enter the API key again to test a different base URL")
     model = (body.model or "").strip() or (row.model if row else None) or meta["default_model"]
     if not model:
         return TestResult(ok=False, message="Enter a model name first")

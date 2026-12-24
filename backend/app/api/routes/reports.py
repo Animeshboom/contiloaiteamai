@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import client_ip, require_admin, require_lead_or_admin
+from app.core.errors import Forbidden
 from app.core.rate_limit import limiter
 from app.core.timeutils import studio_today
 from app.models import ReportStatus, User
@@ -22,9 +23,10 @@ def preview_metrics(report_date: date | None = None, project_id: int | None = No
                     artist_id: int | None = None, team_id: int | None = None,
                     user: User = Depends(require_lead_or_admin), db: Session = Depends(get_db)):
     """Live deterministic metrics (no AI, nothing saved) for the EOD dashboard."""
+    if team_id and not scope.is_admin(user) and team_id not in scope.lead_team_ids(db, user):
+        raise Forbidden("That is not your team")
     return report_metrics.compute(db, user, report_date or studio_today(), project_id=project_id,
-                                  episode_id=episode_id, artist_id=artist_id,
-                                  team_id=team_id if scope.is_admin(user) else None)
+                                  episode_id=episode_id, artist_id=artist_id, team_id=team_id)
 
 
 @router.get("", response_model=list[ReportListItem])

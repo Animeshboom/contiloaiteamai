@@ -287,6 +287,7 @@ def send_evening_summaries(db: Session) -> int:
     """At the 6:40 PM EOD review window (20 mins before the 7:00 PM EOD deadline on work days),
     each active team lead gets one in-app summary of their people's day to review, check Drive deliverables,
     and prepare their report for the admin."""
+    from app.services import report_service  # noqa: PLC0415 (report_service imports notification code)
     d = studio_today()
     if not is_work_day(d) or utcnow() < studio_eod(d) - timedelta(minutes=20):
         return 0
@@ -310,7 +311,8 @@ def send_evening_summaries(db: Session) -> int:
                f"{t['counts']['reviews']} waiting for review, {t['counts']['overdue']} overdue")
         if late:
             msg += ": " + ", ".join(late[:8]) + (f" and {len(late) - 8} more" if len(late) > 8 else "")
-        report_id = _ensure_draft(db, lead, d)
+        drafts = [_ensure_draft(db, lead, d, team_id) for team_id in report_service.report_scopes(db, lead)]
+        report_id = drafts[0] if len(drafts) == 1 else None
         if notification_service.notify(
                 db, user_id=lead.id, event_type="evening_summary",
                 title=f"EOD Review Open (6:40 PM) — {d:%d %b}",
@@ -323,29 +325,25 @@ def send_evening_summaries(db: Session) -> int:
     return sent
 
 
-def _ensure_draft(db: Session, lead: User, d: date) -> int | None:
-    """Today's automatic draft for this lead (created once)."""
-    from app.models import DailyReport  # noqa: PLC0415
+def _ensure_draft(db: Session, lead: User, d: date, team_id: int | None = None) -> int | None:
+    """Today's report for this lead (and team): their own if there is one, else an automatic draft."""
     from app.schemas.reports import ReportGenerate  # noqa: PLC0415
-    from app.services import report_service  # noqa: PLC0415 (report_service imports notification code)
-    existing = db.scalar(select(DailyReport.id).where(DailyReport.report_date == d,
-                                                      DailyReport.created_by_id == lead.id,
-                                                      DailyReport.auto_generated.is_(True)))
+    from app.services import report_service  # noqa: PLC0415
+    existing = report_service.lead_day_report(db, lead, d, team_id)
     if existing:
-        return existing
+        return existing.id
     try:
         from app.services import ai_provider  # noqa: PLC0415
-        r = report_service.generate(db, lead, ReportGenerate(report_date=d, use_ai=ai_provider.active_config(db) is not None),
-                                    ip=None, auto=True)
-        return r.id
+        data = ReportGenerate(report_date=d, team_id=team_id, use_ai=ai_provider.active_config(db) is not None)
+        return report_service.generate(db, lead, data, ip=None, auto=True).id
     except Exception:  # a report problem must not stop everyone else's summary
         db.rollback()
         return None
 
 
 def send_report_reminders(db: Session) -> int:
-    """At 7:00 PM EOD deadline on work days: leads who haven't sent today's report to the admin
-    trigger the 7:00 PM safety net auto-dispatch so production metrics & Drive links reach Admin immediately."""
+    """At 7:00 PM EOD deadline on work days: send the admin each report a lead has not sent themselves,
+    using what the lead saved (an automatic draft only when they saved nothing)."""
     from app.models import DailyReport  # noqa: PLC0415
     from app.services import report_service  # noqa: PLC0415
     d = studio_today()
@@ -355,18 +353,11 @@ def send_report_reminders(db: Session) -> int:
     for lead in db.scalars(select(User).where(User.is_active.is_(True), User.deleted_at.is_(None))).all():
         if lead.role_name != RoleName.TEAM_LEAD or not _people_ids(db, lead):
             continue
-        reports = db.scalars(select(DailyReport).where(DailyReport.report_date == d,
-                                                       DailyReport.created_by_id == lead.id)).all()
-        if any(r.submitted_at for r in reports):
-            continue
-        draft = next((r for r in reports if r.auto_generated), None)
-        if not draft and reports:
-            draft = reports[0]
-        if not draft:
-            draft_id = _ensure_draft(db, lead, d)
-            if draft_id:
-                draft = db.get(DailyReport, draft_id)
-        if draft and draft.submitted_at is None:
+        for team_id in report_service.report_scopes(db, lead):
+            draft_id = _ensure_draft(db, lead, d, team_id)
+            draft = db.get(DailyReport, draft_id) if draft_id else None
+            if not draft or draft.submitted_at:
+                continue
             note = "[Auto-dispatched at 7:00 PM EOD safety net]"
             if draft.issues:
                 note = f"{draft.issues}\n{note}"
@@ -377,7 +368,7 @@ def send_report_reminders(db: Session) -> int:
                     title="Reminder: Report dispatched to Admin (7:00 PM safety net)",
                     message="Your team's EOD report was automatically dispatched to the admin.",
                     link=f"/lead/reports/{draft.id}", entity_type="daily_report", entity_id=draft.id,
-                    dedupe_key=f"lead:{lead.id}:auto_dispatch:{d.isoformat()}")
+                    dedupe_key=f"lead:{lead.id}:auto_dispatch:{d.isoformat()}:{draft.id}")
                 sent += 1
             except Exception:
                 db.rollback()

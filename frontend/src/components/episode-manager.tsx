@@ -1,10 +1,11 @@
 import { useState, useMemo, type FormEvent } from "react"
 import {
   ChevronDown, ChevronRight, Clock, Eye, FileText, FileUp,
-  FolderOpen, Pencil, Plus, Sparkles, Trash2
+  FolderOpen, Pencil, Plus, Sparkles, Trash2, UserPlus
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { AssignmentFormDialog } from "@/components/assignment-form"
 import { EmptyState, WorkStatusBadge } from "@/components/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -20,7 +21,7 @@ import { api, errorMessage } from "@/lib/api"
 import { useAuth } from "@/lib/auth-context"
 import { toImportScene, type BreakdownResult } from "@/lib/script-breakdown"
 import { formatDuration, titleCase } from "@/lib/format"
-import { useAction, useProjects } from "@/lib/queries"
+import { useAction, useAssignments, useProjects } from "@/lib/queries"
 import { CHOTA_TENALI_EPISODE_1_SCRIPT } from "@/lib/chota-tenali-sample"
 import type { Episode, Project, ProjectDetail, Scene, WorkStatus } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -40,6 +41,19 @@ export function EpisodeManager({ project }: { project: ProjectDetail }) {
   const [readerScene, setReaderScene] = useState<{ episode: Episode; scene: Scene } | null>(null)
   const [deleting, setDeleting] = useState<{ kind: "episode" | "scene"; id: number; label: string } | null>(null)
   const manage = project.can_manage
+  const canAssign = manage && project.status !== "completed" && project.status !== "archived"
+  const [picked, setPicked] = useState<number[]>([])
+  const [assigning, setAssigning] = useState<{ episodeId: number; sceneIds: number[] } | null>(null)
+  const assignments = useAssignments({ project_id: project.id })
+  // scene id -> names of the artists it is currently given to
+  const artistsByScene = useMemo(() => {
+    const map = new Map<number, Set<string>>()
+    for (const a of assignments.data ?? []) {
+      const names = a.assignees.filter((x) => x.status !== "reassigned").map((x) => x.full_name)
+      for (const s of a.scenes) map.set(s.id, new Set([...(map.get(s.id) ?? []), ...names]))
+    }
+    return map
+  }, [assignments.data])
 
   const del = useAction(() => api.del(`/${deleting!.kind === "episode" ? "episodes" : "scenes"}/${deleting!.id}`), {
     success: "Deleted", invalidate: INVALIDATE, onSuccess: () => setDeleting(null),
@@ -85,6 +99,8 @@ export function EpisodeManager({ project }: { project: ProjectDetail }) {
         const approvedPct = totalSec > 0 ? Math.round((approvedSec / totalSec) * 100) : 0
         const approvedCount = ep.scenes.filter((s) => s.status === "approved" || s.status === "completed").length
         const inProgressCount = ep.scenes.filter((s) => s.status === "in_progress" || s.status === "in_review").length
+        const sceneIds = ep.scenes.map((s) => s.id)
+        const pickedHere = sceneIds.filter((id) => picked.includes(id))
 
         return (
           <Card key={ep.id} className="overflow-hidden">
@@ -162,15 +178,34 @@ export function EpisodeManager({ project }: { project: ProjectDetail }) {
             {open[ep.id] && (
               <div className="border-t px-2 pb-2">
                 {ep.description && <p className="px-3 pt-3 text-xs text-muted-foreground">{ep.description}</p>}
+                {canAssign && ep.scenes.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-3">
+                    <span className="text-xs text-muted-foreground">Tick scenes to give them to artists.</span>
+                    <Button size="sm" disabled={pickedHere.length === 0} onClick={() => setAssigning({ episodeId: ep.id, sceneIds: pickedHere })}>
+                      <UserPlus className="size-3.5" />
+                      {pickedHere.length === 0 ? "Assign scenes" : `Assign ${pickedHere.length} scene${pickedHere.length === 1 ? "" : "s"}`}
+                    </Button>
+                  </div>
+                )}
                 {ep.scenes.length > 0 ? (
                   <Table className="mt-2">
                     <TableHeader>
                       <TableRow>
+                        {canAssign && (
+                          <TableHead className="w-8">
+                            <Checkbox
+                              aria-label={`Select all scenes of episode ${ep.episode_number}`}
+                              checked={pickedHere.length === sceneIds.length}
+                              onCheckedChange={(c) => setPicked([...picked.filter((id) => !sceneIds.includes(id)), ...(c ? sceneIds : [])])}
+                            />
+                          </TableHead>
+                        )}
                         <TableHead className="w-16">Scene</TableHead>
                         <TableHead>Title &amp; Setting</TableHead>
                         <TableHead className="w-24">Duration</TableHead>
-                        <TableHead className="hidden md:table-cell">Cast</TableHead>
-                        <TableHead className="w-28">Drive Link</TableHead>
+                        <TableHead className="hidden xl:table-cell">Cast</TableHead>
+                        {manage && <TableHead>Assigned to</TableHead>}
+                        <TableHead className="hidden w-28 xl:table-cell">Drive Link</TableHead>
                         <TableHead className="w-24">Status</TableHead>
                         <TableHead className="w-24 text-right">Actions</TableHead>
                       </TableRow>
@@ -183,6 +218,15 @@ export function EpisodeManager({ project }: { project: ProjectDetail }) {
 
                         return (
                           <TableRow key={s.id} className="hover:bg-muted/40 transition-colors">
+                            {canAssign && (
+                              <TableCell>
+                                <Checkbox
+                                  aria-label={`Select ${s.label}`}
+                                  checked={picked.includes(s.id)}
+                                  onCheckedChange={(c) => setPicked(c ? [...picked, s.id] : picked.filter((id) => id !== s.id))}
+                                />
+                              </TableCell>
+                            )}
                             <TableCell className="font-mono text-xs font-semibold text-primary">{s.label}</TableCell>
                             <TableCell>
                               <button
@@ -206,7 +250,7 @@ export function EpisodeManager({ project }: { project: ProjectDetail }) {
                                 </span>
                               ) : "—"}
                             </TableCell>
-                            <TableCell className="hidden md:table-cell">
+                            <TableCell className="hidden xl:table-cell">
                               {s.characters && s.characters.length > 0 ? (
                                 <div className="flex flex-wrap gap-1">
                                   {s.characters.slice(0, 3).map((c) => (
@@ -220,7 +264,16 @@ export function EpisodeManager({ project }: { project: ProjectDetail }) {
                                 </div>
                               ) : <span className="text-xs text-muted-foreground">—</span>}
                             </TableCell>
-                            <TableCell>
+                            {manage && (
+                              <TableCell className="text-xs">
+                                {artistsByScene.get(s.id)?.size
+                                  ? [...artistsByScene.get(s.id)!].join(", ")
+                                  : <span className="text-muted-foreground">
+                                      {assignments.data ? "Nobody yet" : assignments.error ? "Couldn't load" : "Loading…"}
+                                    </span>}
+                              </TableCell>
+                            )}
+                            <TableCell className="hidden xl:table-cell">
                               {driveLink ? (
                                 <a
                                   href={driveLink}
@@ -300,6 +353,14 @@ export function EpisodeManager({ project }: { project: ProjectDetail }) {
         )
       })}
 
+      {assigning && (
+        <AssignmentFormDialog
+          open
+          onOpenChange={(o) => !o && setAssigning(null)}
+          initial={{ projectId: project.id, ...assigning }}
+          onSaved={() => setPicked((p) => p.filter((id) => !assigning.sceneIds.includes(id)))}
+        />
+      )}
       {episodeDialog && (
         <EpisodeDialog
           projectId={project.id}

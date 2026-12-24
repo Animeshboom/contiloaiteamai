@@ -1,5 +1,7 @@
 # StudioTrack AI — Deployment Audit
 
+> **Historical record.** Since this audit, migrations are no longer run at container start: apply them by hand, after a backup (see PRODUCTION_DEPLOYMENT_GUIDE.md).
+
 Audit date: 2026-11-20 · Branch audited: `main` @ `bbb7937` · Auditor: Claude Code (with repository owner)
 
 This records the state of the repository and the previous deployment **before** the clean redeploy. Nothing was deleted; the old configuration is kept for reference.

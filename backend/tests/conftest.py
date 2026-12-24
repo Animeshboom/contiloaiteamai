@@ -6,6 +6,12 @@ Postgres URL to run the same suite against Postgres (the schema is created from 
 import os
 import tempfile
 
+from tests.safety import claim_disposable_database, url_problem  # noqa: E402  (reads no settings)
+
+# The suite deletes every table before each test.
+if _problem := url_problem(os.environ.get("TEST_DATABASE_URL")):
+    raise RuntimeError("Refusing to run the tests: " + _problem)
+
 _tmpdir = tempfile.mkdtemp(prefix="studiotrack-tests-")
 os.environ["ENVIRONMENT"] = "test"
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", f"sqlite:///{_tmpdir}/test.db")
@@ -22,6 +28,9 @@ os.environ["JWT_SECRET_KEY"] = "test-secret-key-0123456789abcdef-0123456789"
 os.environ["WORK_DAYS"] = "[0,1,2,3,4,5,6]"
 os.environ["EMAIL_ENABLED"] = "true"  # the suite covers email; it is off by default for real use
 os.environ["AUTH_PROVIDER"] = "local"
+# Never pick up a real Supabase project from the developer's .env; tests set fake values when they need them.
+for _name in ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_JWT_SECRET"):
+    os.environ[_name] = ""
 # Staff "absent if not checked in by noon" is time-of-day dependent; tests opt in with monkeypatch.
 os.environ["STAFF_CHECKIN_CUTOFF_HOUR"] = "24"
 # Admin two-step login is on in real use; tests that cover it turn it on with monkeypatch.
@@ -55,8 +64,13 @@ def password_for(email: str) -> str:
     return PASSWORDS.get(email, DEMO_PASSWORDS[RoleName.ARTIST])
 
 
+@pytest.fixture(scope="session")
+def _disposable_database():
+    claim_disposable_database(engine)
+
+
 @pytest.fixture(autouse=True)
-def _fresh_db():
+def _fresh_db(_disposable_database):
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     with SessionLocal() as db:

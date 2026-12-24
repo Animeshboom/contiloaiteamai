@@ -75,7 +75,7 @@ export default function ProjectDetailPage() {
   return (
     <>
       <Button variant="ghost" size="sm" asChild className="-ml-2 mb-3"><Link to={`${base}/projects`}><ArrowLeft />All projects</Link></Button>
-      {error ? <ErrorState error={error} onRetry={refetch} /> : isLoading || !data ? <LoadingRows /> : (
+      {error && !data ? <ErrorState error={error} onRetry={refetch} /> : isLoading || !data ? <LoadingRows /> : (
         <>
           <ProjectSummary project={data} base={base} />
           <EpisodeManager project={data} />
@@ -120,7 +120,7 @@ export function EpisodesScenesPage() {
       {projects.isLoading ? <LoadingRows /> : manageable.length === 0 ? (
         <EmptyState title="No projects you can manage" description="Create a project for your team first."
           action={<Button asChild size="sm"><Link to="/lead/projects">Go to projects</Link></Button>} />
-      ) : project.error ? <ErrorState error={project.error} onRetry={project.refetch} /> : !project.data ? <LoadingRows /> : (
+      ) : project.error && !project.data ? <ErrorState error={project.error} onRetry={project.refetch} /> : !project.data ? <LoadingRows /> : (
         <EpisodeManager key={project.data.id} project={project.data} />
       )}
     </>

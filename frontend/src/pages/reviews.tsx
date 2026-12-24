@@ -24,7 +24,7 @@ export default function ReviewsPage() {
   return (
     <>
       <PageHeader title="Reviews" description="Pending submissions, oldest first. Approve scenes or request a revision with feedback." />
-      {error ? <ErrorState error={error} onRetry={refetch} /> : isLoading ? <LoadingRows /> : queue.length === 0 ? (
+      {error && !data ? <ErrorState error={error} onRetry={refetch} /> : isLoading ? <LoadingRows /> : queue.length === 0 ? (
         <EmptyState icon={<Inbox />} title="Review queue is empty" description="New submissions from your artists will appear here." />
       ) : (
         <div className="grid gap-4 lg:grid-cols-[20rem_1fr]">

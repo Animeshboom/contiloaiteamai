@@ -3,7 +3,10 @@ from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.deps import client_ip, require_admin, require_lead_or_admin
+from app.core.deps import (
+    client_ip, ensure_fresh_code, ensure_fresh_code_for_account, require_admin, require_fresh_admin,
+    require_lead_or_admin,
+)
 from app.models import RoleName, User
 from app.schemas.org import (
     PasswordReset, RecipientCreate, RecipientOut, RecipientUpdate, TeamCreate, TeamOut, TeamUpdate, UserCreate,
@@ -37,39 +40,46 @@ def get_user(user_id: int, actor: User = Depends(require_lead_or_admin), db: Ses
 
 @users.post("", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def create_user(body: UserCreate, request: Request, actor: User = Depends(require_admin), db: Session = Depends(get_db)):
+    if body.role == RoleName.ADMIN:
+        ensure_fresh_code(actor)
     return org_service.create_user(db, actor, body, client_ip(request))
 
 
 @users.patch("/{user_id}", response_model=UserOut)
 def update_user(user_id: int, body: UserUpdate, request: Request, actor: User = Depends(require_admin),
                 db: Session = Depends(get_db)):
+    ensure_fresh_code_for_account(db, actor, user_id, body.role)
     return org_service.update_user(db, actor, user_id, body, client_ip(request))
 
 
 @users.post("/{user_id}/deactivate", response_model=UserOut)
 def deactivate(user_id: int, request: Request, actor: User = Depends(require_admin), db: Session = Depends(get_db)):
+    ensure_fresh_code_for_account(db, actor, user_id)
     return org_service.set_active(db, actor, user_id, False, client_ip(request))
 
 
 @users.post("/{user_id}/activate", response_model=UserOut)
 def activate(user_id: int, request: Request, actor: User = Depends(require_admin), db: Session = Depends(get_db)):
+    ensure_fresh_code_for_account(db, actor, user_id)
     return org_service.set_active(db, actor, user_id, True, client_ip(request))
 
 
 @users.post("/{user_id}/reset-password", status_code=status.HTTP_204_NO_CONTENT)
 def reset_password(user_id: int, body: PasswordReset, request: Request, actor: User = Depends(require_admin),
                    db: Session = Depends(get_db)):
+    ensure_fresh_code_for_account(db, actor, user_id)
     org_service.reset_password(db, actor, user_id, body.new_password, client_ip(request))
 
 
 @users.post("/{user_id}/unlock", response_model=UserOut)
 def unlock(user_id: int, request: Request, actor: User = Depends(require_admin), db: Session = Depends(get_db)):
     """Clear a lockout caused by too many wrong passwords."""
+    ensure_fresh_code_for_account(db, actor, user_id)
     return org_service.unlock(db, actor, user_id, client_ip(request))
 
 
 @users.post("/{user_id}/reset-two-step", response_model=UserOut)
-def reset_two_step(user_id: int, request: Request, actor: User = Depends(require_admin),
+def reset_two_step(user_id: int, request: Request, actor: User = Depends(require_fresh_admin),
                    db: Session = Depends(get_db)):
     """Another admin lost their phone: turn their two-step login off so they can set it up again."""
     return org_service.reset_two_step(db, actor, user_id, client_ip(request))
@@ -102,12 +112,12 @@ def list_recipients(active_only: bool = False, _: User = Depends(require_lead_or
 
 
 @recipients.post("", response_model=RecipientOut, status_code=status.HTTP_201_CREATED)
-def create_recipient(body: RecipientCreate, request: Request, actor: User = Depends(require_admin),
+def create_recipient(body: RecipientCreate, request: Request, actor: User = Depends(require_fresh_admin),
                      db: Session = Depends(get_db)):
     return org_service.create_recipient(db, actor, body, client_ip(request))
 
 
 @recipients.patch("/{recipient_id}", response_model=RecipientOut)
-def update_recipient(recipient_id: int, body: RecipientUpdate, request: Request, actor: User = Depends(require_admin),
+def update_recipient(recipient_id: int, body: RecipientUpdate, request: Request, actor: User = Depends(require_fresh_admin),
                      db: Session = Depends(get_db)):
     return org_service.update_recipient(db, actor, recipient_id, body, client_ip(request))

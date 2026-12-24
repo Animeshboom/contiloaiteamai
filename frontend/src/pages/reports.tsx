@@ -39,9 +39,12 @@ export default function ReportsPage() {
   const project = useProject(projectId ? Number(projectId) : undefined)
   const artists = useUsers({ role: "artist" })
   const teams = useTeams()
+  // A lead with several teams makes one report per team.
+  const mustPick = !isAdmin && (teams.data?.length ?? 0) > 1
+  const chosenTeam = isAdmin || mustPick ? teamId : ""
   const filters = {
     report_date: day || undefined, project_id: projectId || undefined, episode_id: episodeId || undefined,
-    artist_id: artistId || undefined, team_id: isAdmin ? teamId || undefined : undefined,
+    artist_id: artistId || undefined, team_id: chosenTeam || undefined,
   }
   const metrics = useReportMetrics(filters)
   const history = useReports()
@@ -49,7 +52,7 @@ export default function ReportsPage() {
   const generate = useAction(
     () => api.post<Report>("/reports", {
       report_date: day, project_id: projectId ? Number(projectId) : null, episode_id: episodeId ? Number(episodeId) : null,
-      artist_id: artistId ? Number(artistId) : null, team_id: isAdmin && teamId ? Number(teamId) : null, use_ai: useAi && !!config?.ai_enabled,
+      artist_id: artistId ? Number(artistId) : null, team_id: chosenTeam ? Number(chosenTeam) : null, use_ai: useAi && !!config?.ai_enabled,
     }),
     { success: config?.email_enabled === false ? "Report drafted — review it, then send it to the admin" : "Report drafted — review it before sending", invalidate: [["reports"], ["notifications"]], onSuccess: (r) => navigate(`${base}/${r.id}`) },
   )
@@ -65,10 +68,10 @@ export default function ReportsPage() {
         <CardContent>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6 lg:items-end">
             <Field label="Date" htmlFor="r-date"><Input id="r-date" type="date" max={today} value={day} onChange={(e) => setDay(e.target.value)} /></Field>
-            {isAdmin && (
+            {(isAdmin || mustPick) && (
               <Field label="Team" htmlFor="r-team">
                 <NativeSelect id="r-team" value={teamId} onChange={(e) => setTeamId(e.target.value)}>
-                  <option value="">All teams</option>
+                  <option value="">{mustPick ? "Choose a team" : "All teams"}</option>
                   {teams.data?.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </NativeSelect>
               </Field>
@@ -96,7 +99,7 @@ export default function ReportsPage() {
                 <Checkbox checked={useAi && !!config?.ai_enabled} disabled={!config?.ai_enabled} onCheckedChange={(c) => setUseAi(!!c)} />
                 {config?.ai_enabled ? `${config.ai_provider ?? "AI"} narrative` : "Template narrative (no API key)"}
               </label>
-              <Button onClick={() => generate.mutate(undefined)} loading={generate.isPending} disabled={!day}><Sparkles />Generate report</Button>
+              <Button onClick={() => generate.mutate(undefined)} loading={generate.isPending} disabled={!day || (mustPick && !teamId)}><Sparkles />Generate report</Button>
             </div>
           </div>
         </CardContent>
@@ -106,7 +109,7 @@ export default function ReportsPage() {
         <h2 className="text-sm font-semibold">{day ? formatDate(day, true) : "—"} {metrics.data && <span className="font-normal text-muted-foreground">· {metrics.data.as_of}</span>}</h2>
         <span className="text-xs text-muted-foreground">Live figures · nothing is saved until you generate</span>
       </div>
-      {metrics.error ? <ErrorState error={metrics.error} onRetry={metrics.refetch} /> : !metrics.data ? <LoadingRows /> : <ReportMetricsView m={metrics.data} />}
+      {metrics.error && !metrics.data ? <ErrorState error={metrics.error} onRetry={metrics.refetch} /> : !metrics.data ? <LoadingRows /> : <ReportMetricsView m={metrics.data} />}
 
       <Card className="mt-8">
         <CardHeader><CardTitle>Report history</CardTitle><CardDescription>Every generated report is kept, including drafts and failed sends.</CardDescription></CardHeader>

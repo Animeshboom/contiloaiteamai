@@ -34,8 +34,8 @@ StudioTrack AI is an internal production and workforce platform for an AI film s
 | Path | What it holds |
 |---|---|
 | `backend/app/` | FastAPI app, organised as `core/`, `models/`, `schemas/`, `services/` (all business logic) and `api/routes/` (thin) |
-| `backend/alembic/versions/` | Migrations 0001–0003 |
-| `backend/tests/` | 151 pytest tests (SQLite or Postgres) |
+| `backend/alembic/versions/` | Database migrations (production: applied by hand, see the deployment guide) |
+| `backend/tests/` | pytest tests (SQLite or Postgres) |
 | `mcp_servers/gmail_mcp/` | Standalone Gmail MCP server (Python MCP SDK) |
 | `frontend/src/` | `pages/`, `components/`, `components/ui/` (shadcn primitives), `lib/` (API client, queries, types, formatting) |
 | `docs/` | `PLAN.md` · `API.md` · `GMAIL_SETUP.md` · `SECURITY.md` |
@@ -54,6 +54,13 @@ docker compose --profile app up -d --build
 open http://localhost:8080          # set WEB_PORT=8090 if 8080 is taken
 ```
 
+**Database tables:** this stack migrates its own `db` service when the API starts, except with
+`APP_ENVIRONMENT=production`. There, back up first and apply migrations yourself, before starting the API:
+
+```bash
+docker compose --profile app run --rm --entrypoint alembic api upgrade head
+```
+
 The local stack runs the API in **development** mode (localhost URLs are fine). To run the same images as a self-hosted production server, set `APP_ENVIRONMENT=production` plus public `APP_BASE_URL`/`CORS_ORIGINS`; production mode **refuses to start** with placeholder secrets, mock email, localhost URLs or missing CORS origins. Gmail can be added later: until then emails stay queued.
 
 ## Deploy (free): Cloudflare Pages (web) + Render (API) + Neon (Postgres)
@@ -67,7 +74,8 @@ The local stack runs the API in **development** mode (localhost URLs are fine). 
 - Full guide: [PRODUCTION_DEPLOYMENT_GUIDE.md](PRODUCTION_DEPLOYMENT_GUIDE.md) · plan: [DEPLOYMENT_PLAN.md](DEPLOYMENT_PLAN.md) · current state: [DEPLOYMENT_STATUS.md](DEPLOYMENT_STATUS.md) · problems: [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 - The browser calls the API directly at `VITE_API_BASE_URL` (a public, build-time Cloudflare Pages variable). Only the API talks to the database.
 - Updates: push to `main`. GitHub Actions CI runs; Render deploys the API only after CI passes; Cloudflare Pages rebuilds the frontend (its build also runs the frontend tests).
-- The previous Vercel setup (`vercel.json`, `frontend/vercel.json`, `docs/DEPLOY_STEPS.txt`) is **superseded** and kept only for reference; see [DEPLOYMENT_AUDIT.md](DEPLOYMENT_AUDIT.md).
+- **A deploy never migrates the database.** Back up and run migrations yourself: [Production database migrations](PRODUCTION_DEPLOYMENT_GUIDE.md#production-database-migrations-manual).
+- The previous Vercel setup (`vercel.json`, `frontend/vercel.json`, `docs/DEPLOY_STEPS.txt`) is described in [DEPLOYMENT_AUDIT.md](DEPLOYMENT_AUDIT.md). A connected Vercel project still deploys every push to `main`: [check its settings](PRODUCTION_DEPLOYMENT_GUIDE.md#vercel-settings-to-check-before-pushing) before pushing.
 
 ## Local development (from source)
 
@@ -78,7 +86,7 @@ Double-click `run_local.bat` or run:
 ```powershell
 .\run_local.ps1
 ```
-This automatically applies migrations, seeds sample studio demo accounts, and starts both backend (port 8000) and frontend (port 5173).
+This creates the local SQLite database from the models (no migrations), seeds sample studio demo accounts, and starts both backend (port 8000) and frontend (port 5173).
 
 Open **http://localhost:5173** to sign in. The login page has quick-autofill buttons for:
 - **Admin:** `admin@studiotrack.demo` / `Admin@12345`
@@ -103,8 +111,9 @@ npm run dev                              # http://localhost:5173
 
 ```bash
 cd backend
-.venv/Scripts/python -m pytest                           # 151 tests on SQLite
-TEST_DATABASE_URL=postgresql+psycopg://studiotrack:studiotrack@localhost:5434/studiotrack_test \
+.venv/Scripts/python -m pytest                           # the whole suite on SQLite
+# PostgreSQL: the database is wiped, so it needs the opt-in, the name studiotrack_test and to be empty at first.
+POSTGRES_TESTS=isolated TEST_DATABASE_URL=postgresql+psycopg://studiotrack:studiotrack@localhost:5434/studiotrack_test \
   .venv/Scripts/python -m pytest                         # same suite on Postgres
 
 cd ../frontend

@@ -1,10 +1,12 @@
+import sys
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
+from sqlalchemy.engine import make_url
 
 import app.models  # noqa: F401  (register all tables)
-from app.core.config import get_settings
+from app.core.config import get_settings, is_local_url
 from app.core.database import Base
 
 config = context.config
@@ -13,6 +15,12 @@ if config.config_file_name is not None:
 
 config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))  # configparser escaping
 target_metadata = Base.metadata
+
+# Say what is about to change. No host name, user or password; stderr keeps --sql output clean.
+_url = get_settings().database_url
+_where = "this computer" if is_local_url(_url) else "REMOTE server"
+print(f"Alembic target: {make_url(_url).get_backend_name()} database '{make_url(_url).database}' on {_where}",
+      file=sys.stderr)
 
 
 def run_migrations_offline() -> None:

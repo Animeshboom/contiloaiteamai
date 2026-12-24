@@ -19,7 +19,8 @@ def verify_password(password: str, hashed: str) -> bool:
         return False
 
 
-def create_access_token(user_id: int, role: str, token_version: int, aal: str = "aal1") -> str:
+def create_access_token(user_id: int, role: str, token_version: int, aal: str = "aal1",
+                        mfa_at: int | None = None) -> str:
     s = get_settings()
     now = utcnow()
     payload = {
@@ -27,6 +28,7 @@ def create_access_token(user_id: int, role: str, token_version: int, aal: str = 
         "role": role,  # informational only; the server always re-reads role from DB
         "tv": token_version,
         "aal": aal,  # aal2 = signed in with password + two-step code
+        **({"mfa_at": mfa_at} if mfa_at else {}),  # when the code was last entered
         "iat": now,
         "exp": now + timedelta(minutes=s.access_token_expire_minutes),
         "type": "access",

@@ -16,13 +16,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
-from app.core.timeutils import utcnow
+from app.core.timeutils import studio_day_bounds_utc, utcnow
 from app.models import LeaveRequest, LeaveStatus, Role, RoleName, Team, User
 from app.schemas.artists import (
     EMPLOYEE_CODE, ArtistCreate, Credentials, ImportResult, ImportRowError, LeaveCreate, LeaveDecision, LeaveOut,
 )
 from app.schemas.auth import UserOut
-from app.services import audit, identity, notification_service, org_service, scope, security_service
+from app.services import audit, identity, notification_service, org_service, scope, security_service, trusted_devices
 
 EMPLOYEE_CODE_RE = re.compile(EMPLOYEE_CODE)
 MAX_IMPORT_ROWS = 1000
@@ -149,6 +149,7 @@ def reset_password(db: Session, actor: User, user_id: int, ip: str | None) -> Cr
     password = identity.generate_password()
     identity.set_password(u, password)
     u.token_version += 1
+    trusted_devices.revoke_all(db, u, actor_id=actor.id, ip=ip, reason="password reset")
     u.active_session_id = None
     security_service.unlock(u)
     audit.record(db, actor_id=actor.id, action="user.password_reset", entity_type="user", entity_id=u.id, ip=ip)
@@ -193,21 +194,21 @@ def _leave_out(lr: LeaveRequest, db: Session | None = None) -> LeaveOut:
     days_month = 0.0
 
     if db is not None:
-        try:
-            from app.models.work import Assignment, AssignmentAssignee, AssignmentStatus
-            active_tasks = db.scalar(
-                select(func.count(AssignmentAssignee.id))
-                .join(Assignment, Assignment.id == AssignmentAssignee.assignment_id)
-                .where(
-                    AssignmentAssignee.user_id == u.id,
-                    AssignmentAssignee.status.in_([AssignmentStatus.ASSIGNED, AssignmentStatus.IN_PROGRESS]),
-                    cast(Assignment.deadline, Date) >= lr.start_day,
-                    cast(Assignment.deadline, Date) <= lr.end_day,
-                    Assignment.deleted_at.is_(None)
-                )
-            ) or 0
-        except Exception:
-            active_tasks = 0
+        from app.models.work import Assignment, AssignmentAssignee, AssignmentStatus
+
+        first_moment = studio_day_bounds_utc(lr.start_day)[0]  # leave days are studio-local days
+        after_last = studio_day_bounds_utc(lr.end_day)[1]
+        active_tasks = db.scalar(
+            select(func.count(AssignmentAssignee.id))
+            .join(Assignment, Assignment.id == AssignmentAssignee.assignment_id)
+            .where(
+                AssignmentAssignee.user_id == u.id,
+                AssignmentAssignee.status.in_([AssignmentStatus.ASSIGNED, AssignmentStatus.IN_PROGRESS]),
+                Assignment.deadline >= first_moment,
+                Assignment.deadline < after_last,
+                Assignment.deleted_at.is_(None),
+            )
+        ) or 0
 
         try:
             if u.team_id:

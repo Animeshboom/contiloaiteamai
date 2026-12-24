@@ -17,8 +17,17 @@ fi
 [ -d "$SECRETS_DIR" ] && chmod 700 "$SECRETS_DIR" && chmod 600 "$SECRETS_DIR"/*.json
 unset GMAIL_CREDENTIALS_JSON GMAIL_TOKEN_JSON
 
-echo "Applying database migrations..."
-alembic upgrade head
+# Starting the app never changes the database schema. Apply migrations yourself (after a backup) with
+# `alembic upgrade head`; only a throwaway or local database should set RUN_MIGRATIONS=true.
+# In production RUN_MIGRATIONS is ignored.
+if [ "$RUN_MIGRATIONS" = "true" ]; then
+  if [ "$(printf '%s' "$ENVIRONMENT" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" = "production" ]; then
+    echo "RUN_MIGRATIONS ignored in production: back up the database, then run 'alembic upgrade head' yourself."
+  else
+    echo "Applying database migrations..."
+    alembic upgrade head
+  fi
+fi
 
 # Creates the starter admin / team lead / artist from ADMIN_*, LEAD_*, ARTIST_* if set and not yet present.
 python -m scripts.create_admin --bootstrap

@@ -87,15 +87,29 @@ def _norm(n: str) -> str:
         return n
 
 
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+           "november", "december")
+
+
+def _without_report_date(text: str, month: int, day: int) -> str:
+    """Remove the report date written with a month name ("22 December", "Dec 22nd"), so that its day is
+    accepted there and nowhere else. (Numeric dates such as 2026-12-22 are never read as figures.)"""
+    name = _MONTHS[month - 1]
+    month_re = rf"(?:{name}|{name[:3]}\.?|sept\.?)" if month == 9 else rf"(?:{name}|{name[:3]}\.?)"
+    day_re = rf"0?{day}(?:st|nd|rd|th)?"
+    date = rf"\b(?:{day_re}(?:\s+of)?\s+{month_re}(?!\w)|{month_re}\s+{day_re}(?!\w))"
+    return re.sub(date, " ", text, flags=re.IGNORECASE)
+
+
 def unverified_figures(text: str, metrics: dict) -> list[str]:
     """Numbers/times in `text` that do not appear anywhere in the metrics snapshot."""
     nums: set[str] = set()
     times: set[str] = set()
     _collect(metrics, nums, times)
-    y, m, d = metrics["report_date"].split("-")
-    nums.update({_norm(y), _norm(m), _norm(d)})  # the report date may be written out ("18 Nov 2026")
+    y, m, d = (int(part) for part in metrics["report_date"].split("-"))
+    nums.add(str(y))
     bad = [t.group(0) for t in _TIME.finditer(text) if t.group(0) not in times]
-    stripped = _TIME.sub(" ", text)
+    stripped = _without_report_date(_TIME.sub(" ", text), m, d)
     bad += [m.group(0) for m in _NUM.finditer(stripped) if _norm(m.group(1)) not in nums]
     return bad
 

@@ -281,3 +281,15 @@ def test_gmail_draft_and_permissions(client, as_lead, day, db):
     assert client.get("/api/v1/reports", headers=other).json() == []
     future = str(studio_today() + timedelta(days=1))
     assert client.post("/api/v1/reports", headers=as_lead, json={"report_date": future}).status_code == 422
+
+
+def test_admin_reply_on_own_team_report_reaches_the_team_lead(client, as_admin, as_lead, db):
+    """The admin made the report, so "notify the creator" would only notify the admin."""
+    lead_id = uid(db, LEAD)
+    team_id = db.get(User, lead_id).team_id
+    r = client.post("/api/v1/reports", headers=as_admin, json={"team_id": team_id, "use_ai": False}).json()
+    assert client.post(f"/api/v1/reports/{r['id']}/comment", headers=as_admin,
+                       json={"comment": "Start with SC01 tomorrow"}).status_code == 200
+    told = db.scalars(select(Notification.user_id).where(Notification.event_type == "report_comment",
+                                                         Notification.entity_id == r["id"])).all()
+    assert told == [lead_id]

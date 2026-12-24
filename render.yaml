@@ -3,8 +3,8 @@
 #   Database: Neon free Postgres (DATABASE_URL)
 # Render dashboard -> New -> Blueprint -> pick this GitHub repo. Fill in the "sync: false" values when prompted.
 #
-# On every start the container runs `alembic upgrade head` (additive migrations only) and creates any
-# missing starter accounts from ADMIN_*/LEAD_*/ARTIST_*. See backend/docker-entrypoint.sh.
+# Starting the container does NOT migrate the database: back it up, then run `alembic upgrade head` yourself.
+# It does create any missing starter accounts from ADMIN_*/LEAD_*/ARTIST_*. See backend/docker-entrypoint.sh.
 #
 # Free-plan limits: sleeps after ~15 min without traffic (next request waits ~30-60 s), uploaded files are
 # lost on each redeploy/restart, background jobs (reminders, email dispatch) pause while asleep.
