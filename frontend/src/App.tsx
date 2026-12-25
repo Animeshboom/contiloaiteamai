@@ -76,6 +76,7 @@ export default function App() {
 
       {/* Outside the shell: an admin without two-step login can't load the shell's data yet. */}
       <Route path="/admin/two-step" element={<RequireRole roles={["admin"]}><TwoStepPage /></RequireRole>} />
+      <Route path="/two-step" element={<RequireRole roles={["team_lead", "artist"]}><TwoStepPage /></RequireRole>} />
       <Route path="/admin" element={<RequireRole roles={["admin"]}><AppShell /></RequireRole>}>
         <Route index element={<StaffOverviewPage />} />
         <Route path="employees" element={<EmployeesPage />} />
@@ -121,6 +122,7 @@ export default function App() {
         <Route path="submit" element={<SubmitWorkPage />} />
         <Route path="reviews" element={<SubmissionsPage key="reviews" mode="artist-reviews" />} />
         <Route path="history" element={<SubmissionsPage key="history" mode="artist-history" />} />
+        <Route path="settings" element={<SettingsPage />} />
         <Route path="chat" element={<ChatPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="*" element={<NotFound />} />

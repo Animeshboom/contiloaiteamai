@@ -19,7 +19,7 @@ export interface User {
   created_at: string
   /** Set while the account is locked after too many wrong passwords (in the past = no longer locked). */
   locked_until?: string | null
-  /** Two-step login (authenticator app) is on — admins only. */
+  /** An authenticator app is set up (local sign-in). Whether it is asked for is TwoStepStatus. */
   mfa_enabled?: boolean
 }
 
@@ -372,3 +372,14 @@ export interface TrustedDevice {
   expires_at: string
   current: boolean
 }
+
+/** GET/PUT /security/two-step: the signed-in person's own setting. */
+export interface TwoStepStatus {
+  available: boolean  // false until the database update is applied
+  enabled: boolean
+  enrolled: boolean
+  studio_required: boolean
+  ask_at_login: boolean
+}
+/** GET /security/users (admins). ``enrolled`` is null where the sign-in provider holds the authenticator. */
+export interface TwoStepUser { id: number; email: string; full_name: string; role: Role; enabled: boolean; enrolled: boolean | null }

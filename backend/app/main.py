@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from app.services import chat_service
 from app.api.routes import (
     ai_settings, activity, announcements, artists, backup, chat, assignments, attendance, auth, dashboard, holidays, lead, media, notifications, org, production,
-    reports,
+    reports, security,
     submissions,
 )
 from app.core.config import get_settings
@@ -122,6 +122,7 @@ app.include_router(backup.router, prefix=API)
 app.include_router(chat.router, prefix=API)
 app.include_router(ai_settings.router, prefix=API)
 app.include_router(media.router, prefix=API)
+app.include_router(security.router, prefix=API)
 
 
 @app.get("/api/health", tags=["meta"])

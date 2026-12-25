@@ -8,11 +8,12 @@ from app.core.deps import (
     require_lead_or_admin,
 )
 from app.models import RoleName, User
+from app.schemas.artists import Credentials
 from app.schemas.org import (
     PasswordReset, RecipientCreate, RecipientOut, RecipientUpdate, TeamCreate, TeamOut, TeamUpdate, UserCreate,
     UserOut, UserUpdate,
 )
-from app.services import org_service
+from app.services import artist_service, org_service
 
 users = APIRouter(prefix="/users", tags=["employees"])
 teams = APIRouter(prefix="/teams", tags=["teams"])
@@ -78,11 +79,13 @@ def unlock(user_id: int, request: Request, actor: User = Depends(require_admin),
     return org_service.unlock(db, actor, user_id, client_ip(request))
 
 
-@users.post("/{user_id}/reset-two-step", response_model=UserOut)
+@users.post("/{user_id}/reset-two-step", response_model=Credentials)
 def reset_two_step(user_id: int, request: Request, actor: User = Depends(require_fresh_admin),
                    db: Session = Depends(get_db)):
-    """Another admin lost their phone: turn their two-step login off so they can set it up again."""
-    return org_service.reset_two_step(db, actor, user_id, client_ip(request))
+    """Someone lost their phone: remove their authenticator, end their sessions and give them a new temporary
+    password (shown once). If two-step login applies to them they set up a new authenticator at next sign-in."""
+    user, password = org_service.reset_two_step(db, actor, user_id, client_ip(request))
+    return Credentials(user=UserOut.model_validate(user), login=artist_service.login_of(user), password=password)
 
 
 @teams.get("", response_model=list[TeamOut])

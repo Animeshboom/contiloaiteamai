@@ -99,6 +99,15 @@ def list_factors(auth_user_id: str) -> list[dict]:
     return factors
 
 
+def delete_factor(auth_user_id: str, factor_id: str) -> None:
+    """Remove one factor (Supabase Admin API). This alone does NOT end the person's sessions."""
+    try:
+        _request("DELETE", f"/admin/users/{auth_user_id}/factors/{factor_id}")
+    except IdentityError as e:
+        if "(404)" not in str(e):  # already gone
+            raise
+
+
 def create_login(email: str, password: str, *, link_existing: bool = False) -> tuple[str, str | None]:
     """Returns (password_hash, auth_user_id) for a new account."""
     if not get_settings().uses_supabase:

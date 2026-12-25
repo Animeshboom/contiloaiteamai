@@ -40,6 +40,7 @@ describe("trusted devices", () => {
   const base = (url: string) => {
     if (url === "/api/v1/auth/me") return json(200, admin)
     if (url === "/api/v1/meta/config") return json(200, config)
+    if (url === "/api/v1/security/two-step") return json(200, { available: true, enabled: true })
     return null
   }
 

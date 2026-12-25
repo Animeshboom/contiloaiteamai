@@ -13,7 +13,7 @@ from app.models import User
 from app.schemas.auth import (
     ChangePasswordRequest, LoginRequest, MfaCode, MfaLogin, TokenResponse, TrustedDeviceOut, UserOut,
 )
-from app.services import auth_service, trusted_devices
+from app.services import auth_service, trusted_devices, two_step
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -36,7 +36,7 @@ def login(request: Request, response: Response, body: LoginRequest, db: Session 
 @router.post("/login/mfa", response_model=TokenResponse)
 @limiter.limit(get_settings().login_rate_limit)
 def login_mfa(request: Request, body: MfaLogin, db: Session = Depends(get_db)):
-    """Second step for admins with two-step login: the 6-digit code from the authenticator app."""
+    """Second step for accounts with two-step login: the 6-digit code from the authenticator app."""
     user, token = auth_service.complete_mfa(db, body.mfa_token, body.code, client_ip(request),
                                             request.headers.get("user-agent"))
     return TokenResponse(access_token=token, expires_in=get_settings().access_token_expire_minutes * 60,
@@ -44,15 +44,15 @@ def login_mfa(request: Request, body: MfaLogin, db: Session = Depends(get_db)):
 
 
 @router.post("/mfa/setup")
-def mfa_setup(user: User = Depends(require_admin_any_aal), db: Session = Depends(get_db)):
-    """Admin: start two-step login setup. Scan the otpauth link (as a QR code) in an authenticator app."""
+def mfa_setup(user: User = Depends(get_any_user), db: Session = Depends(get_db)):
+    """Your own account: start two-step login setup. Scan the otpauth link (as a QR code) in an authenticator app."""
     return auth_service.start_mfa_setup(db, user)
 
 
 @router.post("/mfa/enable", response_model=TokenResponse)
-def mfa_enable(request: Request, body: MfaCode, user: User = Depends(require_admin_any_aal),
+def mfa_enable(request: Request, body: MfaCode, user: User = Depends(get_any_user),
                db: Session = Depends(get_db)):
-    """Admin: confirm setup with the first code. Returns a new token (older sessions end)."""
+    """Your own account: confirm setup with the first code. Returns a new token (older sessions end)."""
     token = auth_service.confirm_mfa_setup(db, user, body.code, client_ip(request))
     return TokenResponse(access_token=token, expires_in=get_settings().access_token_expire_minutes * 60,
                          user=UserOut.model_validate(user))
@@ -60,7 +60,7 @@ def mfa_enable(request: Request, body: MfaCode, user: User = Depends(require_adm
 
 @router.post("/mfa/verify", response_model=TokenResponse)
 @limiter.limit(get_settings().login_rate_limit)
-def mfa_verify(request: Request, body: MfaCode, user: User = Depends(require_admin_any_aal),
+def mfa_verify(request: Request, body: MfaCode, user: User = Depends(get_any_user),
                db: Session = Depends(get_db)):
     """Enter the code again before sensitive work (local sign-in; Supabase sessions verify with Supabase)."""
     token = auth_service.verify_code(db, user, body.code, client_ip(request))
@@ -162,6 +162,8 @@ def change_password(
     # An admin still setting up their account has no code to give. If we can't tell, ask for one.
     if not trusted_devices.certainly_has_no_authenticator(user):
         ensure_fresh_code(user)
+        if two_step.required(db, user) and not code_is_fresh(user):
+            raise Forbidden("Enter your authenticator code to continue", code="step_up_required")
     token = auth_service.change_password(db, user, body.current_password, body.new_password, client_ip(request))
     return TokenResponse(
         access_token=token,

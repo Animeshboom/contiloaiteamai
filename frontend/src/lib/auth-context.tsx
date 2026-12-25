@@ -3,10 +3,10 @@ import { useQueryClient } from "@tanstack/react-query"
 
 import { api, auth } from "./api"
 import { setStudioTimezone, studioTodayNow } from "./format"
-import { supabaseNeedsCode, supabaseVerifyCode, type LoginResult } from "./mfa"
+import { endOtherSessions, supabaseNeedsCode, supabaseVerifyCode, type LoginResult } from "./mfa"
 import { rememberThisDevice, resumeTrustedDevice } from "./remember-device"
 import { loginEmail, supabase } from "./supabase"
-import type { AppConfig, Role, TokenResponse, User } from "./types"
+import type { AppConfig, Role, TokenResponse, TwoStepStatus, User } from "./types"
 
 interface AuthState {
   user: User | null
@@ -14,17 +14,20 @@ interface AuthState {
   loading: boolean
   /** ``identifier`` is an email or an Employee ID such as EMP001. */
   login: (identifier: string, password: string) => Promise<LoginResult>
-  /** Second sign-in step for admins with two-step login. */
+  /** Second sign-in step for accounts with two-step login. */
   completeMfa: (mfaToken: string, code: string, remember?: boolean) => Promise<User>
   logout: () => void
   setToken: (token: string) => void
   /** Reload the signed-in user (and config) from the API. */
   refreshUser: () => Promise<User>
-  /** The API answered 403 "mfa_required": this admin must set up (or enter) two-step login first. */
+  /** The API answered 403 "mfa_required": this account must set up (or enter) two-step login first. */
   mfaSetupRequired: boolean
 }
 
 const AuthContext = createContext<AuthState | null>(null)
+
+/** If we can't find out, ask: a code too many is safer than one too few. */
+const asksForCode = () => api.get<TwoStepStatus>("/security/two-step").then((s) => s.ask_at_login !== false, () => true)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient()
@@ -92,10 +95,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       auth.set(data.session.access_token)
       const me = await api.post<User>("/auth/session")  // artists: this device becomes the only signed-in one
-      if (me.role === "artist") void supabase.auth.signOut({ scope: "others" })
-      // Admin with an authenticator factor: Supabase needs the code before the token counts as two-step (aal2).
-      // A device this admin trusted may skip it; the server decides, from a cookie this code cannot read.
-      if (me.role === "admin" && await supabaseNeedsCode() && !(await resumeTrustedDevice())) return { mfaRequired: true, mfaToken: "", user: me }
+      // An account with an authenticator factor, and two-step login on (its own setting or the studio's): Supabase
+      // needs the code before the token counts as two-step (aal2). An admin's trusted device may skip it; the
+      // server decides, from a cookie this code cannot read.
+      const needsCode = await supabaseNeedsCode()
+      const asks = (needsCode || me.role === "artist") && await asksForCode()
+      if (needsCode && asks && !(me.role === "admin" && await resumeTrustedDevice()))
+        return { mfaRequired: true, mfaToken: "", user: me }
+      // An artist's other devices are signed out only once this sign-in is complete. While a second step is
+      // still to come (entering a code, or setting one up) nothing is ended.
+      if (me.role === "artist" && !asks) endOtherSessions()
       setMfaSetupRequired(false)
       return bootstrap()
     }
@@ -118,7 +127,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     if (remember) await rememberThisDevice()
     setMfaSetupRequired(false)
-    return bootstrap()
+    const me = await bootstrap()
+    if (supabase && me.role === "artist") endOtherSessions()  // the code was right
+    return me
   }, [bootstrap])
 
   const setToken = useCallback((t: string) => auth.set(t), [])
@@ -158,3 +169,5 @@ export function useStudioDay() {
 }
 
 export const homeFor = (role: Role) => (role === "admin" ? "/admin" : role === "team_lead" ? "/lead" : "/artist")
+/** The authenticator setup page. It sits outside the workspaces, which can't load before it is done. */
+export const twoStepPath = (role: Role) => (role === "admin" ? "/admin/two-step" : "/two-step")

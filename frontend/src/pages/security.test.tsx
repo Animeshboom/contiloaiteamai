@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event"
 import { MemoryRouter, Route, Routes } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import type { Role, User } from "@/lib/types"
+import type { Role, TwoStepStatus, User } from "@/lib/types"
 import EmployeesPage from "./employees"
 import SettingsPage from "./settings"
 import TwoStepPage from "./two-step"
@@ -17,7 +17,8 @@ const auth = vi.hoisted(() => ({
   logout: vi.fn(),
   mfaRequired: true,
 }))
-vi.mock("@/lib/auth-context", () => ({
+vi.mock("@/lib/auth-context", async (original) => ({
+  ...await original<typeof import("@/lib/auth-context")>(),
   useAuth: () => ({
     user: { id: 1, role: auth.role, full_name: "Admin One", email: "admin@studio.test", team: null, mfa_enabled: auth.mfaEnabled },
     config: { studio_today: "2026-11-20", eod_deadline_hour: 19, email_provider: "mock", gmail_backend: "mock", admin_mfa_required: auth.mfaRequired },
@@ -41,6 +42,11 @@ const wrap = (ui: React.ReactNode, at = "/") => (
 const posted = (fetchMock: ReturnType<typeof vi.fn>, url: string) =>
   fetchMock.mock.calls.filter(([u, i]) => u === url && i?.method === "POST")
 
+const status = (over: Partial<TwoStepStatus> = {}): TwoStepStatus =>
+  ({ available: true, enabled: false, enrolled: true, studio_required: false, ask_at_login: false, ...over })
+const puts = (fetchMock: ReturnType<typeof vi.fn>, url: string) =>
+  fetchMock.mock.calls.filter(([u, i]) => u === url && i?.method === "PUT")
+
 const person = (over: Partial<User>): User => ({
   id: 5, email: "asha@studio.test", full_name: "Asha Rao", role: "artist", job_title: "Artist", team: { id: 1, name: "Animation Unit" },
   employee_code: null, phone: null, is_active: true, last_login_at: null, created_at: "2026-11-01T00:00:00Z",
@@ -59,6 +65,7 @@ describe("security features", () => {
 
   it("two-step setup shows the QR code and secret, and stores the new token on enable", async () => {
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/security/two-step") return json(200, { available: true, enabled: false })
       if (url === "/api/v1/auth/mfa/setup") {
         return json(200, { secret: "JBSWY3DPEHPK3PXP", otpauth_uri: "otpauth://totp/StudioTrack:admin@studio.test?secret=JBSWY3DPEHPK3PXP&issuer=StudioTrack" })
       }
@@ -90,30 +97,67 @@ describe("security features", () => {
     expect(posted(fetchMock, "/api/v1/auth/mfa/setup")).toHaveLength(1)  // a second setup would replace the scanned secret
   })
 
-  it("offers to turn two-step off only where it is optional, and asks for the code", async () => {
-    fetchMock.mockImplementation((url: string) =>
-      url === "/api/v1/auth/mfa/disable" ? json(200, { access_token: "plain-tok" })
-        : url === "/api/v1/admin/ai-settings" ? json(200, { providers: [] }) : json(200, []))
-    auth.mfaEnabled = true
-    auth.mfaRequired = true
-    const { unmount } = render(wrap(<SettingsPage />))
-    expect(screen.queryByRole("button", { name: "Turn off" })).not.toBeInTheDocument()
-    unmount()
-
-    auth.mfaRequired = false
+  it.each<Role>(["admin", "team_lead", "artist"])("%s sees their own two-step status and confirms with a password to turn it off", async (role) => {
+    auth.role = role
+    let on = true
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/security/two-step") {
+        if (init?.method === "PUT") on = JSON.parse(String(init.body)).enabled
+        return json(200, status({ enabled: on }))
+      }
+      return json(200, url === "/api/v1/admin/ai-settings" ? { providers: [] } : [])
+    })
     render(wrap(<SettingsPage />))
-    // Anything sent after the server ended the old session must wait until the new one is stored.
-    const deviceReads = () => fetchMock.mock.calls.filter(([u]) => u === "/api/v1/auth/trusted-devices").length
-    await waitFor(() => expect(deviceReads()).toBeGreaterThan(0))
-    const readsBefore = deviceReads()
-    auth.setToken.mockImplementation(() => expect(deviceReads()).toBe(readsBefore))
-    await userEvent.click(screen.getByRole("button", { name: "Turn off" }))
-    expect(posted(fetchMock, "/api/v1/auth/mfa/disable")).toHaveLength(0)
-    await userEvent.type(await screen.findByLabelText("Enter the 6-digit code from your authenticator app"), "123456")
+
+    const toggle = await screen.findByRole("switch", { name: "Two-step login" })
+    expect(toggle).toBeChecked()
+    await userEvent.click(toggle)
+    expect(puts(fetchMock, "/api/v1/security/two-step")).toHaveLength(0)  // asks first
+    await userEvent.type(await screen.findByLabelText("Your password"), "secret-pass")
     await userEvent.click(screen.getByRole("button", { name: "Turn off two-step login" }))
-    await waitFor(() => expect(auth.setToken).toHaveBeenCalledWith("plain-tok"))
-    expect(JSON.parse(String(posted(fetchMock, "/api/v1/auth/mfa/disable")[0][1].body))).toEqual({ code: "123456" })
-    auth.mfaRequired = true
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Two-step login" })).not.toBeChecked())
+    expect(JSON.parse(String(puts(fetchMock, "/api/v1/security/two-step")[0][1].body))).toEqual({ enabled: false, password: "secret-pass" })
+  })
+
+  it("turns two-step back on for someone who already has an authenticator", async () => {
+    auth.role = "artist"
+    let on = false
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") on = true
+      return json(200, status({ enabled: on }))
+    })
+    render(wrap(<SettingsPage />))
+    await userEvent.click(await screen.findByRole("switch", { name: "Two-step login" }))
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Two-step login" })).toBeChecked())
+    expect(JSON.parse(String(puts(fetchMock, "/api/v1/security/two-step")[0][1].body))).toEqual({ enabled: true })
+  })
+
+  it("explains the studio requirement and does not offer to turn it off", async () => {
+    auth.role = "artist"
+    fetchMock.mockImplementation(() => json(200, status({ enabled: true, studio_required: true })))
+    render(wrap(<SettingsPage />))
+    expect(await screen.findByText(/Required by studio policy/)).toBeInTheDocument()
+    expect(screen.getByRole("switch", { name: "Two-step login" })).toBeDisabled()
+    // An artist's page holds nothing of the studio's.
+    expect(screen.queryByText("Studio security")).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.every(([u]) => String(u).startsWith("/api/v1/security/"))).toBe(true)
+  })
+
+  it("admin requires two-step login for the studio after confirming", async () => {
+    let required = false
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === "/api/v1/security/studio-policy") required = JSON.parse(String(init?.body)).required
+      if (url.startsWith("/api/v1/security/users")) return json(200, [{ id: 5, email: "asha@studio.test", full_name: "Asha Rao", role: "artist", enabled: required, enrolled: false }])
+      if (url.startsWith("/api/v1/security/")) return json(200, status({ studio_required: required }))
+      return json(200, url === "/api/v1/admin/ai-settings" ? { providers: [] } : [])
+    })
+    render(wrap(<SettingsPage />))
+    expect(await screen.findByText("Not set up")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("switch", { name: "Require two-step login for the whole studio" }))
+    expect(puts(fetchMock, "/api/v1/security/studio-policy")).toHaveLength(0)
+    await userEvent.click(await screen.findByRole("button", { name: "Require for everyone" }))
+    await waitFor(() => expect(puts(fetchMock, "/api/v1/security/studio-policy")).toHaveLength(1))
+    expect(JSON.parse(String(puts(fetchMock, "/api/v1/security/studio-policy")[0][1].body))).toEqual({ required: true })
   })
 
   it("admin sees a locked account and unlocks it", async () => {
@@ -165,7 +209,7 @@ describe("security features", () => {
     render(wrap(<SettingsPage />))
 
     expect(screen.getByText("Saves a copy of your team's records to this computer. Keep it somewhere safe.")).toBeInTheDocument()
-    expect(screen.queryByText(/Two-step login/)).not.toBeInTheDocument()  // admins only
+    expect(screen.queryByText("Studio security")).not.toBeInTheDocument()  // admins only
     await userEvent.click(screen.getByRole("button", { name: /Download backup/ }))
     await waitFor(() => expect(click).toHaveBeenCalled())
     expect(fetchMock).toHaveBeenCalledWith("/api/v1/backup", expect.objectContaining({ method: "GET" }))
@@ -176,15 +220,11 @@ describe("security features", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Too many backups")
   })
 
-  it("admin Settings shows the two-step status", async () => {
-    fetchMock.mockImplementation(() => json(200, []))
-    auth.mfaEnabled = true
-    const { unmount } = render(wrap(<SettingsPage />))
-    expect(screen.getByText(/Two-step login:/)).toHaveTextContent("On")
-    unmount()
-
-    auth.mfaEnabled = false
+  it("offers setup to an account with no authenticator yet", async () => {
+    fetchMock.mockImplementation((url: string) => json(200, url === "/api/v1/security/two-step" ? status({ enabled: false, enrolled: false }) : []))
+    auth.role = "team_lead"
     render(wrap(<SettingsPage />))
-    expect(screen.getByRole("link", { name: "Set up two-step login" })).toHaveAttribute("href", "/admin/two-step")
+    await userEvent.click(await screen.findByRole("switch", { name: "Two-step login" }))
+    expect(puts(fetchMock, "/api/v1/security/two-step")).toHaveLength(0)  // goes to the setup page instead
   })
 })

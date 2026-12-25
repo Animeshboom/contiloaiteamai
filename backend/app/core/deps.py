@@ -10,14 +10,14 @@ import jwt
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.errors import Forbidden, Unauthorized
 from app.core.security import decode_access_token
 from app.models import RoleName, User
-from app.services import identity, trusted_devices
+from app.services import identity, trusted_devices, two_step, two_step_recovery
 
 FRESH_CODE_MINUTES = 15  # sensitive admin work needs a code entered this recently
 
@@ -52,7 +52,14 @@ def _user_from_token(token: str, db: Session) -> User:
         aal = claims.get("aal", "aal1")
         methods = {a.get("method"): a.get("timestamp", 0) for a in claims.get("amr") or [] if isinstance(a, dict)}
         password_sign_in, mfa_at = "password" in methods, methods.get("totp")
-        if user.role_name == RoleName.ARTIST and user.is_active:
+        reset_at = two_step_recovery.reset_since(db, user)
+        started = min((a.get("timestamp", 0) for a in claims.get("amr") or [] if isinstance(a, dict)), default=0)
+        if reset_at is not None and started <= reset_at:  # refreshing keeps the sign-in's time
+            raise Unauthorized("Two-step login was reset. Sign in again.")
+        # A password-only sign-in still waiting for its second step takes nothing over and ends nothing: it can
+        # only reach the sign-in and setup routes (get_current_user refuses the rest).
+        waiting = aal != "aal2" and user.is_active and two_step.required(db, user)
+        if user.role_name == RoleName.ARTIST and user.is_active and not waiting:
             claim_artist_session(db, user, claims)  # a newer sign-in always takes over
             if claims.get("session_id") and claims.get("session_id") != user.active_session_id:
                 raise Unauthorized("You signed in on another device. Sign in again to use this one.")
@@ -95,14 +102,14 @@ def get_user_claiming_session(
 
 
 def get_current_user(request: Request, user: User = Depends(get_any_user), db: Session = Depends(get_db)) -> User:
-    """Every normal route. Admins must have signed in with their two-step code, or with their password on a
-    device they trusted (ADMIN_MFA_REQUIRED); only /auth/me, the two-step setup and verification routes,
-    notifications and /meta/config work without either."""
-    if (user.role_name == RoleName.ADMIN and get_settings().admin_mfa_required
-            and getattr(user, "token_aal", "aal1") != "aal2"
+    """Every normal route. Someone required to use two-step login (their own setting, or the studio's) must have
+    signed in with their code, or (admins) with their password on a device they trusted. Only /auth/me, the
+    two-step setup, verification and settings routes, notifications and /meta/config work without either."""
+    if (getattr(user, "token_aal", "aal1") != "aal2"
             and not (getattr(user, "token_password", False)
-                     and trusted_devices.is_trusted(db, user, request.cookies.get(trusted_devices.COOKIE)))):
-        raise Forbidden("Two-step login is required for the admin account", code="mfa_required")
+                     and trusted_devices.is_trusted(db, user, request.cookies.get(trusted_devices.COOKIE)))
+            and two_step.required(db, user)):
+        raise Forbidden("Two-step login is required for this account", code="mfa_required")
     return user
 
 
@@ -114,10 +121,11 @@ def code_is_fresh(user: User, minutes: int = FRESH_CODE_MINUTES) -> bool:
 def ensure_fresh_code(user: User) -> None:
     """For sensitive admin work: a trusted device, or a code entered hours ago, is not enough.
 
-    Applies where two-step is required, and to any admin who has turned it on. If we can't find out whether
-    it is on, we ask."""
+    Applies to admins required to use two-step, and to any admin with an authenticator set up (even one who
+    turned the sign-in step off). If we can't find out whether there is one, we ask."""
     if (user.role_name == RoleName.ADMIN and not code_is_fresh(user)
-            and (get_settings().admin_mfa_required or not trusted_devices.certainly_has_no_authenticator(user))):
+            and (two_step.required(object_session(user), user)
+                 or not trusted_devices.certainly_has_no_authenticator(user))):
         raise Forbidden("Enter your authenticator code to continue", code="step_up_required")
 
 

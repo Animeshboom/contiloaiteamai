@@ -8,7 +8,7 @@ from app.models import AuthorizedRecipient, Role, RoleName, Team, User
 from app.schemas.org import (
     RecipientCreate, RecipientUpdate, TeamCreate, TeamOut, TeamUpdate, UserBrief, UserCreate, UserUpdate,
 )
-from app.services import audit, identity, scope, security_service, trusted_devices
+from app.services import audit, identity, scope, security_service, trusted_devices, two_step_recovery
 
 
 def _user_snapshot(u: User) -> dict:
@@ -147,17 +147,19 @@ def unlock(db: Session, actor: User, user_id: int, ip: str | None) -> User:
     return u
 
 
-def reset_two_step(db: Session, actor: User, user_id: int, ip: str | None) -> User:
+def reset_two_step(db: Session, actor: User, user_id: int, ip: str | None) -> tuple[User, str]:
+    """Someone lost their phone. Returns the account and a new temporary password, shown once: the old
+    password may be all an attacker needs to add their own authenticator, so it stops working too."""
     u = get_user(db, actor, user_id)
     if u.id == actor.id:
-        raise ValidationFailed("Use the setup screen to change your own two-step login")
-    u.totp_secret, u.totp_enabled = None, False
-    u.token_version += 1
-    trusted_devices.revoke_all(db, u, actor_id=actor.id, ip=ip, reason="two-step reset")
-    audit.record(db, actor_id=actor.id, action="user.mfa_reset", entity_type="user", entity_id=u.id, ip=ip)
+        raise ValidationFailed("To recover your own account, use a backup code at sign-in or ask another admin")
+    password = identity.generate_password()
+    two_step_recovery.remove_authenticator(db, u, password, actor_id=actor.id, ip=ip, action="user.mfa_reset")
+    u.active_session_id = None
+    security_service.unlock(u)
     db.commit()
     db.refresh(u)
-    return u
+    return u, password
 
 
 # ---------------- teams ----------------

@@ -31,7 +31,7 @@ MAX_LEAVE_DAYS = 366
 
 # ---------------- accounts ----------------
 
-def _login_of(u: User) -> str:
+def login_of(u: User) -> str:
     return u.employee_code or u.email
 
 
@@ -68,10 +68,10 @@ def create_artist(db: Session, actor: User, data: ArtistCreate, ip: str | None) 
         db.rollback()
         raise Conflict("That email or Employee ID is already taken")
     audit.record(db, actor_id=actor.id, action="user.create", entity_type="user", entity_id=u.id,
-                 after={"full_name": u.full_name, "login": _login_of(u), "team_id": u.team_id}, ip=ip)
+                 after={"full_name": u.full_name, "login": login_of(u), "team_id": u.team_id}, ip=ip)
     db.commit()
     db.refresh(u)
-    return Credentials(user=UserOut.model_validate(u), login=_login_of(u), password=password)
+    return Credentials(user=UserOut.model_validate(u), login=login_of(u), password=password)
 
 
 def import_csv(db: Session, actor: User, content: bytes, ip: str | None,
@@ -155,7 +155,7 @@ def reset_password(db: Session, actor: User, user_id: int, ip: str | None) -> Cr
     audit.record(db, actor_id=actor.id, action="user.password_reset", entity_type="user", entity_id=u.id, ip=ip)
     security_service.check_bulk(db, actor, "user.password_reset")
     db.commit()
-    return Credentials(user=UserOut.model_validate(u), login=_login_of(u), password=password)
+    return Credentials(user=UserOut.model_validate(u), login=login_of(u), password=password)
 
 
 # ---------------- leave requests ----------------

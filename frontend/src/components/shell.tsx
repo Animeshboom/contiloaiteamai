@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button"
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/misc"
-import { useAuth } from "@/lib/auth-context"
+import { twoStepPath, useAuth } from "@/lib/auth-context"
 import { useChatUnread } from "@/lib/chat"
 import { useLeave, useSubmissions } from "@/lib/queries"
 import { AvatarDialog } from "@/components/avatar-dialog"
@@ -67,6 +67,7 @@ export const NAV: Record<Role, NavItem[]> = {
     { to: "/artist/chat", label: "Chat", icon: <MessageSquare />, badge: "chat" },
     { to: "/artist/notifications", label: "Notifications", icon: <Bell /> },
     { to: "/artist/history", label: "Work History", icon: <History /> },
+    { to: "/artist/settings", label: "Settings", icon: <Settings /> },
   ],
 }
 
@@ -171,7 +172,7 @@ export function AppShell() {
 
   if (!user) return null
   // The API refuses admin data until two-step login is set up (403 "mfa_required"): go there instead of broken pages.
-  if (user.role === "admin" && mfaSetupRequired) return <Navigate to="/admin/two-step" replace />
+  if (mfaSetupRequired) return <Navigate to={twoStepPath(user.role)} replace />
 
   const sidebar = (
     <div className={cn("flex h-full flex-col px-3 py-4", reports ? "gap-4 overflow-y-auto" : "gap-6")}>

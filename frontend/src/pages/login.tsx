@@ -5,7 +5,7 @@ import { RememberDeviceCheckbox } from "@/components/remember-device"
 import { Button } from "@/components/ui/button"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { Field, Input } from "@/components/ui/form-controls"
-import { ApiError, errorMessage } from "@/lib/api"
+import { api, ApiError, errorMessage } from "@/lib/api"
 import { homeFor, useAuth } from "@/lib/auth-context"
 import { needsMfa } from "@/lib/mfa"
 
@@ -17,10 +17,14 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null)
   const [locked, setLocked] = useState(false)
   const [busy, setBusy] = useState(false)
-  /** Set after a correct password when the admin must also enter the authenticator code. */
+  /** Set after a correct password when the authenticator code is needed too. */
   const [mfaToken, setMfaToken] = useState<string | null>(null)
   const [code, setCode] = useState("")
   const [remember, setRemember] = useState(false)
+  const [canRemember, setCanRemember] = useState(true)  // only admins can remember a device
+  const [lostPhone, setLostPhone] = useState(false)
+  const [backupCode, setBackupCode] = useState("")
+  const [notice, setNotice] = useState<string | null>(null)
 
   if (user) return <Navigate to={homeFor(user.role)} replace />
 
@@ -33,12 +37,14 @@ export default function LoginPage() {
     e.preventDefault()
     setBusy(true)
     setError(null)
+    setNotice(null)
     try {
       const res = await login(email.trim(), password)
       if (needsMfa(res)) {
         setPassword("")
         setCode("")
         setMfaToken(res.mfaToken)
+        setCanRemember(!res.user || res.user.role === "admin")
         return
       }
       navigate(homeFor(res.role), { replace: true })
@@ -53,7 +59,26 @@ export default function LoginPage() {
     setMfaToken(null)
     setCode("")
     setRemember(false)
+    setLostPhone(false)
+    setBackupCode("")
+    setPassword("")
     logout()
+  }
+
+  async function submitBackupCode(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      await api.post("/security/recover", { code: backupCode, password, mfa_token: mfaToken || null })
+      backToPassword()
+      setNotice("Your old authenticator has been removed. Sign in again to set up a new one.")
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) backToPassword()  // the sign-in ticket ran out
+      showError(err)
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function submitCode(e: FormEvent) {
@@ -115,7 +140,26 @@ export default function LoginPage() {
 
       <div className="relative flex items-center justify-center p-6">
         <ThemeToggle className="absolute right-4 top-4" />
-        {mfaToken !== null ? (
+        {mfaToken !== null && lostPhone ? (
+          <form onSubmit={submitBackupCode} className="w-full max-w-sm space-y-6">
+            <div>
+              <h1 className="text-xl font-semibold tracking-tight">Use a backup code</h1>
+              <p className="mt-1 text-sm text-muted-foreground">This removes your old authenticator and signs you out everywhere. You then set up a new one.</p>
+            </div>
+            <Field label="Backup code" htmlFor="backup-code">
+              <Input id="backup-code" autoComplete="off" required autoFocus className="font-mono uppercase" value={backupCode}
+                onChange={(e) => setBackupCode(e.target.value)} />
+            </Field>
+            <Field label="Your password again" htmlFor="backup-password">
+              <Input id="backup-password" type="password" autoComplete="current-password" required value={password}
+                onChange={(e) => setPassword(e.target.value)} />
+            </Field>
+            {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+            <Button type="submit" className="w-full" loading={busy} disabled={!backupCode.trim() || !password}>Remove old authenticator</Button>
+            <button type="button" onClick={() => { setLostPhone(false); setError(null) }}
+              className="w-full cursor-pointer text-center text-sm text-muted-foreground hover:text-foreground">Back to the 6-digit code</button>
+          </form>
+        ) : mfaToken !== null ? (
           <form onSubmit={submitCode} className="w-full max-w-sm space-y-6">
             <div>
               <h1 className="text-xl font-semibold tracking-tight">Two-step login</h1>
@@ -126,9 +170,11 @@ export default function LoginPage() {
                 className="font-mono text-lg tracking-[0.4em]" placeholder="123456" value={code}
                 onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />
             </Field>
-            <RememberDeviceCheckbox checked={remember} onChange={setRemember} />
+            {canRemember && <RememberDeviceCheckbox checked={remember} onChange={setRemember} />}
             {error && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
             <Button type="submit" className="w-full" loading={busy} disabled={code.length !== 6}>Verify</Button>
+            <button type="button" onClick={() => { setLostPhone(true); setError(null) }}
+              className="w-full cursor-pointer text-center text-sm text-primary hover:underline">Lost your phone? Use a backup code</button>
             <button type="button" onClick={() => { backToPassword(); setError(null) }}
               className="w-full text-center text-sm text-muted-foreground hover:text-foreground cursor-pointer">Back to sign in</button>
           </form>
@@ -156,6 +202,8 @@ export default function LoginPage() {
               <Input id="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
             </Field>
           </div>
+          {notice && <p role="status" className="rounded-md border px-3 py-2 text-sm">{notice}</p>}
+
           {error && (
             <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {locked && <div className="font-medium">Account locked</div>}

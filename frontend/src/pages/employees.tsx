@@ -12,6 +12,7 @@ import { Checkbox, Field, Input, NativeSelect } from "@/components/ui/form-contr
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/misc"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { api, errorMessage } from "@/lib/api"
+import { usesSupabase } from "@/lib/supabase"
 import { useAuth } from "@/lib/auth-context"
 import { formatDateTime, titleCase } from "@/lib/format"
 import { importArtistsCsv } from "@/lib/credentials"
@@ -42,8 +43,9 @@ export default function EmployeesPage() {
   const unlock = useAction((u: User) => api.post<User>(`/users/${u.id}/unlock`), {
     success: (u) => `${u.full_name} can sign in again`, invalidate: [["users"]],
   })
-  const resetTwoStep = useAction(() => api.post<User>(`/users/${twoStepFor!.id}/reset-two-step`), {
-    success: (u) => `Two-step login reset for ${u.full_name}`, invalidate: [["users"]], onSuccess: () => setTwoStepFor(null),
+  const resetTwoStep = useAction(() => api.post<Credentials>(`/users/${twoStepFor!.id}/reset-two-step`), {
+    invalidate: [["users"]],
+    onSuccess: (c) => { setTwoStepFor(null); setShown({ title: `New temporary password for ${c.user.full_name}`, creds: [c] }) },
   })
   const resetArtist = useAction(
     () => api.post<Credentials>(`/artists/${artistReset!.id}/reset-password`),
@@ -114,7 +116,7 @@ export default function EmployeesPage() {
                         <DropdownMenuItem onSelect={() => setDialog({ user: u })}><Pencil />Edit</DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => (u.role === "artist" ? setArtistReset(u) : setResetFor(u))}><KeyRound />Reset password</DropdownMenuItem>
                         {isLocked(u) && <DropdownMenuItem disabled={unlock.isPending} onSelect={() => unlock.mutate(u)}><LockOpen />Unlock</DropdownMenuItem>}
-                        {u.role === "admin" && u.mfa_enabled && u.id !== me?.id && (
+                        {(usesSupabase || u.mfa_enabled) && u.id !== me?.id && (
                           <DropdownMenuItem destructive onSelect={() => setTwoStepFor(u)}><ShieldOff />Reset two-step login</DropdownMenuItem>
                         )}
                         {u.id !== me?.id && (
@@ -146,7 +148,7 @@ export default function EmployeesPage() {
         onConfirm={() => resetArtist.mutate(undefined)} />
       <ConfirmDialog open={!!twoStepFor} onOpenChange={(o) => !o && setTwoStepFor(null)} loading={resetTwoStep.isPending} destructive
         title={`Reset two-step login for ${twoStepFor?.full_name}?`} confirmLabel="Reset two-step login"
-        description="Use this when they lost their phone. Their authenticator code stops working and they set up two-step login again at their next sign-in."
+        description="Use this when they lost their phone. Their authenticator and backup codes are removed, they are signed out everywhere, and you get a new temporary password to give them. Check it is really them first."
         onConfirm={() => resetTwoStep.mutate(undefined)} />
       <ConfirmDialog open={!!toggleFor} onOpenChange={(o) => !o && setToggleFor(null)} loading={toggle.isPending} destructive={toggleFor?.is_active}
         title={toggleFor?.is_active ? `Deactivate ${toggleFor?.full_name}?` : `Reactivate ${toggleFor?.full_name}?`}

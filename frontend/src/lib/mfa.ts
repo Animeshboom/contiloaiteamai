@@ -24,6 +24,11 @@ function client() {
   return supabase
 }
 
+/** One device per artist: end their other Supabase sessions. Only after sign-in is complete. */
+export function endOtherSessions(): void {
+  void client().auth.signOut({ scope: "others" })
+}
+
 /** True when this Supabase session is password-only but the account has a verified factor (needs the code). */
 export async function supabaseNeedsCode(): Promise<boolean> {
   const { data, error } = await client().auth.mfa.getAuthenticatorAssuranceLevel()
